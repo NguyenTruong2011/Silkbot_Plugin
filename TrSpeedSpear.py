@@ -1,0 +1,437 @@
+# Name: TrSpeedSpear
+# Description: Chinese spear imbue/speed animation-cancel helper.
+# Author: Silkbot
+# Version: 1.0
+#
+# Silkbot edition of the phBot plugin 'xSpeedSpear' (xSpeedSpear.py).
+# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
+
+__silkbot_name__ = 'TrSpeedSpear'
+
+# -*- coding: utf-8 -*-
+from phBot import *
+import QtBind
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import time
+import webbrowser
+
+pName = 'xSpeedSpear'
+pVersion = '1.0'
+pAuthor = 'Silkbot'
+pUrl = ''
+
+GITHUB_URL = 'https://github.com/NguyenTruong2011/Silkbot_Stable'
+GITHUB_BTN_STYLE = (
+    'QPushButton{background:#ffd54a;color:#222;font-weight:bold;'
+    'border:1px solid #8b6b00;border-radius:6px;padding:2px 10px;}'
+    'QPushButton:hover{background:#ffe27a;}'
+)
+
+# ============================================================
+# Speed-bug helper, performance-tuned edition.
+#
+# Quickbar page + slot layout (same UX as v3.x). What changed:
+#   * NO keybd_event. Ever. v3 leaked OS-global keystrokes when
+#     the game had foreground focus, which jammed phBot's UI and
+#     killed system perf.
+#   * PostMessage WM_KEYDOWN/WM_KEYUP to the TOP-LEVEL game hwnd
+#     only. No child-window enumeration.
+#   * Tick rate reduced to 4 Hz (more than enough for 1s speed cd).
+#   * Autosave debounced — UI pull happens at most every 2s.
+#   * hwnd lookup cached for 5s.
+#
+# phBot casts its attack skills via internal packets, NOT the
+# quickbar, so the page switch is harmless to the bot.
+# ============================================================
+
+CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'xSpeedSpear.json')
+
+DEFAULT_CONFIG = {
+    'enabled': True,
+    'speed_enabled': True,
+    'imbue_enabled': True,
+    'speed_cooldown_ms': 1000,
+    'imbue_cooldown_ms': 20000,
+    'page_key':   'F2',   # quickbar page where speed + imbue live
+    'speed_slot': '1',    # slot number on that page for speed
+    'imbue_slot': '2',    # slot number on that page for imbue
+    'window_match': '',          # blank = auto from character name
+    'window_class': 'SRClient',
+}
+cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+
+def load_config():
+    global cfg
+    try:
+        if os.path.exists(CFG_PATH):
+            with open(CFG_PATH, 'r', encoding='utf-8') as f:
+                loaded = json.load(f)
+            merged = json.loads(json.dumps(DEFAULT_CONFIG))
+            for k, v in loaded.items():
+                if k in merged:
+                    merged[k] = v
+            cfg = merged
+    except Exception as e:
+        log('[xSpeedSpear] load_config: %s' % e)
+
+def save_config():
+    try:
+        with open(CFG_PATH, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, indent=2)
+    except Exception as e:
+        log('[xSpeedSpear] save_config: %s' % e)
+
+load_config()
+
+# ============================================================
+# Win32 — PostMessage only, top-level hwnd only.
+# ============================================================
+user32 = ctypes.windll.user32
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype  = wintypes.BOOL
+user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype  = ctypes.c_int
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype  = ctypes.c_int
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype  = wintypes.BOOL
+user32.MapVirtualKeyW.argtypes = [ctypes.c_uint, ctypes.c_uint]
+user32.MapVirtualKeyW.restype  = ctypes.c_uint
+
+WM_KEYDOWN = 0x0100
+WM_KEYUP   = 0x0101
+
+EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = [EnumWindowsProc, wintypes.LPARAM]
+user32.EnumWindows.restype  = wintypes.BOOL
+
+def _window_title(hwnd):
+    buf = ctypes.create_unicode_buffer(512)
+    user32.GetWindowTextW(hwnd, buf, 512)
+    return buf.value
+
+def _window_class(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+def _resolve_match():
+    m = (cfg.get('window_match') or '').strip()
+    if m:
+        return m
+    try:
+        ch = get_character_data() or {}
+        return (ch.get('name') or '').strip()
+    except Exception:
+        return ''
+
+def find_game_window():
+    match = _resolve_match().lower()
+    want_class = (cfg.get('window_class') or '').strip().lower()
+    found = [None]
+    def cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        title = _window_title(hwnd)
+        cls = _window_class(hwnd)
+        if match and match in title.lower():
+            found[0] = hwnd
+            return False
+        if not match and want_class and cls.lower() == want_class:
+            found[0] = hwnd
+            return False
+        return True
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return found[0]
+
+_VK_NAMED = {
+    'SPACE': 0x20, 'TAB': 0x09, 'ENTER': 0x0D,
+    'F1': 0x70, 'F2': 0x71, 'F3': 0x72, 'F4': 0x73,
+    'F5': 0x74, 'F6': 0x75, 'F7': 0x76, 'F8': 0x77,
+    'F9': 0x78, 'F10': 0x79, 'F11': 0x7A, 'F12': 0x7B,
+}
+
+def parse_vk(s):
+    if not s:
+        return None
+    s = s.strip().upper()
+    if s in _VK_NAMED:
+        return _VK_NAMED[s]
+    if s.startswith('F') and s[1:].isdigit():
+        n = int(s[1:])
+        if 1 <= n <= 24:
+            return 0x6F + n
+    if len(s) == 1 and (s.isdigit() or ('A' <= s <= 'Z')):
+        return ord(s)
+    return None
+
+# Pre-compute lparam values per VK since MapVirtualKeyW is called every cast
+_lp_cache_down = {}
+_lp_cache_up   = {}
+
+def _lp(vk, key_up):
+    cache = _lp_cache_up if key_up else _lp_cache_down
+    cached = cache.get(vk)
+    if cached is not None:
+        return cached
+    scan = user32.MapVirtualKeyW(vk, 0) & 0xFF
+    lp = 1
+    lp |= (scan & 0xFF) << 16
+    if key_up:
+        lp |= (1 << 30); lp |= (1 << 31)
+    cache[vk] = lp
+    return lp
+
+def _press(hwnd, vk):
+    """Single keydown+keyup, posted to top-level hwnd only.
+    PostMessage is queued FIFO on the target thread, so a page-key
+    press followed immediately by a slot-key press is processed
+    in order by the game's message pump."""
+    try:
+        user32.PostMessageW(hwnd, WM_KEYDOWN, vk, _lp(vk, False))
+        user32.PostMessageW(hwnd, WM_KEYUP,   vk, _lp(vk, True))
+        return True
+    except Exception as e:
+        log('[xSpeedSpear] _press: %s' % e)
+        return False
+
+def cast_slot(hwnd, slot_key):
+    """Switch to the configured page, then press the slot key.
+    Both presses go to the same window's input queue in order."""
+    if not hwnd:
+        return False
+    page_vk = parse_vk(cfg.get('page_key', 'F2'))
+    slot_vk = parse_vk(slot_key)
+    if not page_vk or not slot_vk:
+        return False
+    if not _press(hwnd, page_vk):
+        return False
+    return _press(hwnd, slot_vk)
+
+# ============================================================
+# Runtime
+# ============================================================
+last_speed_at = 0.0
+last_imbue_at = 0.0
+stats = {'speeds': 0, 'imbues': 0}
+_last_tick_at = 0.0
+_last_debug_at = 0.0
+_cached_hwnd = None
+_cached_hwnd_at = 0.0
+_last_saved_snapshot = None
+_last_autosave_at = 0.0
+
+TICK_HZ = 4
+AUTOSAVE_EVERY_S = 2.0
+
+def _hwnd():
+    global _cached_hwnd, _cached_hwnd_at
+    now = time.time()
+    if _cached_hwnd and (now - _cached_hwnd_at) < 5.0:
+        return _cached_hwnd
+    _cached_hwnd = find_game_window()
+    _cached_hwnd_at = now
+    return _cached_hwnd
+
+def _in_game():
+    try:
+        return bool(get_character_data())
+    except Exception:
+        return False
+
+def _can_speed(now): return (now - last_speed_at) * 1000.0 >= cfg.get('speed_cooldown_ms', 1000)
+def _can_imbue(now): return (now - last_imbue_at) * 1000.0 >= cfg.get('imbue_cooldown_ms', 20000)
+
+def _autosave_if_changed():
+    global _last_saved_snapshot, _last_autosave_at
+    now = time.time()
+    if now - _last_autosave_at < AUTOSAVE_EVERY_S:
+        return
+    _last_autosave_at = now
+    try:
+        _pull_ui_into_cfg()
+    except Exception:
+        return
+    snap = json.dumps(cfg, sort_keys=True)
+    if snap != _last_saved_snapshot:
+        _last_saved_snapshot = snap
+        save_config()
+
+def event_loop():
+    global last_speed_at, last_imbue_at, _last_tick_at, _last_debug_at
+    now = time.time()
+    if now - _last_tick_at < (1.0 / TICK_HZ):
+        return True
+    _last_tick_at = now
+    _autosave_if_changed()
+    if not cfg.get('enabled') or not _in_game():
+        return True
+    hwnd = _hwnd()
+    if not hwnd:
+        if now - _last_debug_at > 10.0:
+            _last_debug_at = now
+            log('[xSpeedSpear] tick — window not found (match=%r)' % _resolve_match())
+        return True
+    if cfg.get('speed_enabled', True) and _can_speed(now) and cast_slot(hwnd, cfg.get('speed_slot', '1')):
+        last_speed_at = now
+        stats['speeds'] += 1
+    if cfg.get('imbue_enabled', True) and _can_imbue(now) and cast_slot(hwnd, cfg.get('imbue_slot', '2')):
+        last_imbue_at = now
+        stats['imbues'] += 1
+    _refresh_status()
+    return True
+
+# ============================================================
+# GUI
+# ============================================================
+gui = QtBind.init(__name__, pName)
+_PAD = ' ' * 80
+
+QtBind.createLabel(gui, 'Speed-bug helper. Defaults: speed = F2/slot 1,  imbue = F2/slot 2.', 12, 8)
+QtBind.createLabel(gui, 'PostMessage-only, top-level hwnd only. Safe to leave running.', 12, 26)
+
+cb_enabled = QtBind.createCheckBox(gui, 'cb_enabled_clicked', 'Active', 12, 52)
+if cfg.get('enabled'):
+    QtBind.setChecked(gui, cb_enabled, True)
+cb_speed = QtBind.createCheckBox(gui, 'cb_speed_clicked', 'Speed', 110, 52)
+if cfg.get('speed_enabled', True):
+    QtBind.setChecked(gui, cb_speed, True)
+cb_imbue = QtBind.createCheckBox(gui, 'cb_imbue_clicked', 'Imbue', 190, 52)
+if cfg.get('imbue_enabled', True):
+    QtBind.setChecked(gui, cb_imbue, True)
+
+QtBind.createLabel(gui, 'Speed cd (ms):', 12, 84)
+tb_speedcd = QtBind.createLineEdit(gui, str(cfg['speed_cooldown_ms']), 110, 82, 60, 22)
+QtBind.createLabel(gui, 'Imbue cd (ms):', 190, 84)
+tb_imbuecd = QtBind.createLineEdit(gui, str(cfg['imbue_cooldown_ms']), 290, 82, 65, 22)
+
+QtBind.createLabel(gui, 'Page (F1..F4):', 12, 116)
+tb_page = QtBind.createLineEdit(gui, str(cfg.get('page_key', 'F2')), 110, 114, 50, 22)
+QtBind.createLabel(gui, 'Speed slot:', 190, 116)
+tb_speed_slot = QtBind.createLineEdit(gui, str(cfg.get('speed_slot', '1')), 265, 114, 40, 22)
+QtBind.createLabel(gui, 'Imbue slot:', 330, 116)
+tb_imbue_slot = QtBind.createLineEdit(gui, str(cfg.get('imbue_slot', '2')), 405, 114, 40, 22)
+QtBind.createLabel(gui, '(slots: 1..9 or 0 for the 10th)', 460, 116)
+
+btn_save     = QtBind.createButton(gui, 'btn_save_clicked',     '      Save      ',  12, 150)
+btn_test_spd = QtBind.createButton(gui, 'btn_test_spd_clicked', '   Test SPEED   ', 120, 150)
+btn_test_imb = QtBind.createButton(gui, 'btn_test_imb_clicked', '   Test IMBUE   ', 240, 150)
+btn_findwin  = QtBind.createButton(gui, 'btn_findwin_clicked',  '   Find window   ',360, 150)
+btn_github   = QtBind.createButton(gui, 'btn_github_clicked',   '  Silkbot  ',          490, 150)
+
+def _try_style_github(btn):
+    for fn_name in ('setStyleSheet', 'setStylesheet', 'setStyle'):
+        fn = getattr(QtBind, fn_name, None)
+        if callable(fn):
+            try:
+                fn(gui, btn, GITHUB_BTN_STYLE)
+                return
+            except Exception:
+                pass
+_try_style_github(btn_github)
+
+lbl_state = QtBind.createLabel(gui, '-' + _PAD, 12, 186)
+lbl_hwnd  = QtBind.createLabel(gui, 'window: -' + _PAD, 12, 206)
+
+def _pull_ui_into_cfg():
+    cfg['enabled']        = bool(QtBind.isChecked(gui, cb_enabled))
+    cfg['speed_enabled']  = bool(QtBind.isChecked(gui, cb_speed))
+    cfg['imbue_enabled']  = bool(QtBind.isChecked(gui, cb_imbue))
+    try: cfg['speed_cooldown_ms'] = int(QtBind.text(gui, tb_speedcd))
+    except: pass
+    try: cfg['imbue_cooldown_ms'] = int(QtBind.text(gui, tb_imbuecd))
+    except: pass
+    try:
+        v = QtBind.text(gui, tb_page).strip().upper()
+        if v in ('F1','F2','F3','F4'):
+            cfg['page_key'] = v
+    except: pass
+    try:
+        v = QtBind.text(gui, tb_speed_slot).strip()
+        if v in ('0','1','2','3','4','5','6','7','8','9'):
+            cfg['speed_slot'] = v
+    except: pass
+    try:
+        v = QtBind.text(gui, tb_imbue_slot).strip()
+        if v in ('0','1','2','3','4','5','6','7','8','9'):
+            cfg['imbue_slot'] = v
+    except: pass
+
+def cb_enabled_clicked(*_):
+    cfg['enabled'] = bool(QtBind.isChecked(gui, cb_enabled)); _refresh_status()
+
+def cb_speed_clicked(*_):
+    cfg['speed_enabled'] = bool(QtBind.isChecked(gui, cb_speed)); _refresh_status()
+
+def cb_imbue_clicked(*_):
+    cfg['imbue_enabled'] = bool(QtBind.isChecked(gui, cb_imbue)); _refresh_status()
+
+def btn_save_clicked(*_):
+    _pull_ui_into_cfg()
+    save_config()
+    log('[xSpeedSpear] saved — page=%s speed_slot=%s imbue_slot=%s' % (
+        cfg['page_key'], cfg['speed_slot'], cfg['imbue_slot']))
+
+def btn_test_spd_clicked(*_):
+    _pull_ui_into_cfg()
+    hwnd = _hwnd()
+    ok = cast_slot(hwnd, cfg.get('speed_slot', '1')) if hwnd else False
+    log('[xSpeedSpear] TEST speed — hwnd=%s page=%s slot=%s ok=%s' % (
+        hwnd, cfg['page_key'], cfg['speed_slot'], ok))
+
+def btn_test_imb_clicked(*_):
+    _pull_ui_into_cfg()
+    hwnd = _hwnd()
+    ok = cast_slot(hwnd, cfg.get('imbue_slot', '2')) if hwnd else False
+    log('[xSpeedSpear] TEST imbue — hwnd=%s page=%s slot=%s ok=%s' % (
+        hwnd, cfg['page_key'], cfg['imbue_slot'], ok))
+
+def btn_findwin_clicked(*_):
+    global _cached_hwnd, _cached_hwnd_at
+    _cached_hwnd = None; _cached_hwnd_at = 0
+    hwnd = _hwnd()
+    if hwnd:
+        log('[xSpeedSpear] window found — hwnd=%s title=%r class=%r' % (hwnd, _window_title(hwnd), _window_class(hwnd)))
+    else:
+        log('[xSpeedSpear] window NOT found  (match=%r class=%r)' % (_resolve_match(), cfg.get('window_class')))
+    _refresh_status()
+
+def btn_github_clicked(*_):
+    try: webbrowser.open(GITHUB_URL)
+    except Exception: pass
+
+def _refresh_status():
+    try:
+        hwnd = _hwnd()
+        if cfg.get('enabled') and _in_game():
+            state = 'Active'
+        elif cfg.get('enabled'):
+            state = 'Active (waiting for character)'
+        else:
+            state = 'Disabled'
+        QtBind.setText(gui, lbl_state,
+            '%s   speeds:%d  imbues:%d' % (state, stats['speeds'], stats['imbues']))
+        if hwnd:
+            QtBind.setText(gui, lbl_hwnd, 'window: hwnd=%s title=%r' % (hwnd, _window_title(hwnd)))
+        else:
+            QtBind.setText(gui, lbl_hwnd, 'window: NOT FOUND — click Find window')
+    except Exception:
+        pass
+
+try:
+    _pull_ui_into_cfg()
+    _last_saved_snapshot = json.dumps(cfg, sort_keys=True)
+except Exception:
+    pass
+
+_refresh_status()
+log('Plugin: %s v%s loaded' % (pName, pVersion))
+
+# ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
+import phBot as _silkbot
+_silkbot._silkbot_bridge(globals())
+# silkbot-seal: k1 g-ov2vo6vSI6xqUi9bS6-Hp17WXwx9hsjfp6RTmDbfb7dHXCUiQPss2iNcUKhAlIOqF-sjd66-RZ_sBgHRVGtw

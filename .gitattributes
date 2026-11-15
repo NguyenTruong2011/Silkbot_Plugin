@@ -1,0 +1,2 @@
+# Silkbot checks the seal on every byte of a plugin: line endings must never be converted.
+*.py -text
