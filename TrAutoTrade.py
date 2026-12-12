@@ -22,7 +22,7 @@ import urllib.request, urllib.parse
 
 pName    = 'FAutoTrade'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 
 WM_MOUSEMOVE   = 0x0200
@@ -412,9 +412,6 @@ lbl_window=QtBind.createLabel(gui,'<font color="#FF0000">—</font>',310,335)
 
 btn_notifications = QtBind.createButton(
     gui, 'show_notifications_cb', '🔔 Notifications', 470, 123
-)
-btn_discord = QtBind.createButton(
-    gui, 'discord_clicked', u'\U0001f4ac Discord', 610, 123
 )
 QtBind.createLabel(
     gui, u'<font color="#FF0000"><b>⚜ Made By Silkbot</b></font>', 565, 150
@@ -3790,4 +3787,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 00nhjJ771RSf4TJXmCH-AM-5HeGYtUTfpt02_-RVubM0aMtVaH-u8uw2o7Kmf3WKP95HQ9DgVP6-bfZ5Jc7S2A
+# silkbot-seal: k1 R_ciipe_8HES_RE_0Qb9uiwOwDInE3q7QwtVMPZc0EtY7ekzPGxIXtk2viXrNXqzxp2nfBd0-71mGwT9GS6D-Q

@@ -20,7 +20,7 @@ import webbrowser
 
 pName = 'FDevilAwakener'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 SUPPORTED_LOCALES = (18, 65)
 ISRO_LOCALE = 18
@@ -207,7 +207,6 @@ QtBind.createLabel(
     gui, '<font color="%s" size="4"><b>\u2728 FDEVIL AWAKENER</b></font>' % COLOR_PRIMARY,
     12, 6)
 QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 226, 12)
-btn_discord = QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>\u269c Made By Silkbot</b></font>' % COLOR_PRIMARY,
     565, 11)
@@ -951,4 +950,4 @@ log('[%s] Loaded - \u269c Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 d2AAeJ8NBpHHnJ4nporUVD-gF-SmzG9sFkhkQEz8T69z-eXsCFwr5cDzUi0fEvUUpGKE29NSbplIZrZ21bsbQg
+# silkbot-seal: k1 yPN9KUdoLUmJf7RicyKH79nm2czjv0NbudfZNKb4KR1xnhY34B6Axim_wFe_VLcw8c9Gfdd0uIku4R4tNuCngA

@@ -26,7 +26,7 @@ import webbrowser
 
 pName = 'FSroRAutoTrade'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 CHAT_PARTY = 4
 SYNC_PROTOCOL = '#FRT'
 
@@ -190,7 +190,6 @@ QtBind.createLabel(gui, '<font color="#9aa0ac">v%s</font>' % pVersion, 275, 12)
 btn_language = QtBind.createButton(gui, 'btn_language_clicked', 'EN / TR', 315, 3)
 btn_status_tab = QtBind.createButton(gui, 'btn_status_tab_clicked', 'Status', 370, 3)
 btn_telegram_tab = QtBind.createButton(gui, 'btn_telegram_tab_clicked', 'Telegram', 430, 3)
-btn_discord = QtBind.createButton(gui, 'discord_clicked', u'💬 Discord', 500, 3)
 QtBind.createLabel(
     gui, u'<font color="#FF0000"><b>⚜ Made By Silkbot</b></font>', 590, 11
 )
@@ -2790,4 +2789,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 eRvkeGxnQ4G334-viX3nvklrdV5cI4UW7uyK9URRxxF_eltnZioaKmX9HvD9F4XeIfU7ziMkTWfYSM-9dB3rQA
+# silkbot-seal: k1 7V5Wv2nnZbpJZRejPlYJpnCh9WxVK7DmHBj8vt2rWYv9ifK3nhUhVWiXZ2KDqJGyNZDNtHjpJeOPa8u9jgoWxQ

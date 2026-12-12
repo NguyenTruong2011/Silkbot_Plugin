@@ -17,7 +17,7 @@ from threading import Timer
 
 pName = 'FAutoCaptcha'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 CAPTCHA_OPCODE = 0xC011
 REPLAY_INTERVAL_SECONDS = 30.0
@@ -193,7 +193,6 @@ QtBind.createLabel(
     205,
     12
 )
-QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui,
     u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' % COLOR_PRIMARY,
@@ -305,4 +304,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 8DW7Gn66EaxOXLbGc0yhQaSFze8Y3sc-RmYmuCL2uHj2kEkJqimiCJmJnnPKD0ZFUODD2o-Docil77MRTH6ddw
+# silkbot-seal: k1 UGhl0gAcvIs3cvXp0eYFmiWihneQ_wWywaiEaIyg-a9WC2epRzZjc5yqBO-jpUHe1kgKAWud4NrFutVhTEI7BA

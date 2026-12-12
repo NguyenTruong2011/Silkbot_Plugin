@@ -22,7 +22,7 @@ import webbrowser
 
 pName = 'FAutoPetClock'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
 # Balanced blue-violet chosen instead of near-black so text remains visible on
@@ -108,8 +108,6 @@ QtBind.createLabel(
     (COLOR_PRIMARY, pName), 12, 6)
 QtBind.createLabel(
     gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 205, 12)
-btn_discord = QtBind.createButton(
-    gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
     COLOR_PRIMARY, 565, 11)
@@ -1468,4 +1466,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 FBuw7hU8T5ZZcfNIvwtrHlmW6Z6kQTVIUih6vAqnp-vjI96utyRPBz-KavB1x5E_Wo2og7S7VEnvLXaP692rRQ
+# silkbot-seal: k1 I1ghjpoR9Qvlwt7ax8mKQH1JvtF_OOVqK-tyqgUprtURgIZb42WsUiyr2kll2cQXX-9ow2m0DQQOVSf_cfhDgQ

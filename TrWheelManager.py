@@ -24,7 +24,7 @@ from threading import Timer, RLock
 
 pName = 'FWheelManager'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 OPCODE_REQUEST = 0x7151
 OPCODE_RESPONSE = 0xB151
@@ -1204,7 +1204,6 @@ QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion),
 QtBind.createButton(gui, 'show_fate', 'Fate', 245, 6)
 QtBind.createButton(gui, 'show_fortune', 'Fortune', 300, 6)
 QtBind.createButton(gui, 'show_pen', 'Pen', 370, 6)
-QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' % COLOR_PRIMARY, 565, 11)
 QtBind.createLineEdit(gui, '', 12, 30, 696, 1)
 chk_debug = QtBind.createCheckBox(gui, 'debug_changed', 'Debug to TXT', 190, 42)
@@ -1295,4 +1294,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 kmyHW4hrJgKHfu1l6q-g1Wzx0a7DIJm3e6ochBc1CYhZvbWUHUwlEXur3k4FM3bDuD60PyViRMHRQuvVKNLdMg
+# silkbot-seal: k1 w-DHtpSTdCW6sh6jdGq16NiFyTr7O1Q0mOY20SHzjJXhTkIlnUaMbcYZlMnp53FKlK5hmPNFrMcbnNvn3Xv3OQ

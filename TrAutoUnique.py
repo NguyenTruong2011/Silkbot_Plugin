@@ -25,7 +25,7 @@ import sqlite3
 # ================= INFO =================
 pName = 'FAutoUnique V2'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
 COLOR_TEXT = '#2b3038'
@@ -3596,7 +3596,6 @@ QtBind.createLabel(
     gui, u'<font color="%s" size="4"><b>\u2728 FAUTO UNIQUE V2</b></font>' % COLOR_PRIMARY,
     12, 6)
 QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 210, 12)
-btn_discord = QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>\u269c Made By Silkbot</b></font>' % COLOR_PRIMARY,
     565, 11)
@@ -4221,4 +4220,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 87D3sftsJz9pokPvJ9sgSvpsCRjpTvg8X-C3h1vFMTkaPgDq_ma10xNYmOcJb8TzSQVbPS4WqdCerLBfbN7udw
+# silkbot-seal: k1 hZBOTIVz2g_h14GNpOEQWzxdnd6Tr7DpsuNgc_gFqL9-CarL1s2Dvk-r5GMNHF3th0_Ls0t7Jrp98uasQhlkvA

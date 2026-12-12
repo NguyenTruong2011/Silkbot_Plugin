@@ -21,7 +21,7 @@ import webbrowser
 pName = 'FEventAutomation'
 pVersion = '1.0'
 SHOW_PACKET_RECORDER = False
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 # Automatic Event So-Ok event-item exchange with an optional packet recorder.
 
@@ -42,8 +42,6 @@ QtBind.createLabel(
     (COLOR_PRIMARY, pName), 12, 6)
 QtBind.createLabel(
     gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 174, 12)
-btnDiscord = QtBind.createButton(
-    gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
     COLOR_PRIMARY, 565, 11)
@@ -1033,4 +1031,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 rMXPGWKE2Bpq4pFwEupdhxStgVhdQFso1SQamPDGo5Xj7kAx7KNrpMeU-6PkFD8-ExXm4OC33rMr5ATvsa8eag
+# silkbot-seal: k1 CaUd12gavsoRgRyaumEoGUL760Z2JWE0JnQb9bP_uAsMXivncRDbztQD2WdqV3w0_WU-KILv1bID3c3wUSE-Lw

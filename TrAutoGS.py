@@ -21,7 +21,7 @@ import webbrowser
 pName = "FAutoGS"
 pVersion = "1.0"
 pUrl = ""
-DISCORD_URL = "https://discord.gg/eB9sGSMYBg"
+DISCORD_URL = ""
 
 CHAT_PARTY = 4
 PROTOCOL = "$FGS"
@@ -72,9 +72,6 @@ QtBind.createLabel(
     gui,
     '<font color="{0}">Guild Storage Mission Coordinator</font>'.format(C_MUTED),
     12, 31
-)
-btn_discord = QtBind.createButton(
-    gui, "discord_clicked", u'\U0001f4ac Discord', 462, 7
 )
 QtBind.createLabel(
     gui,
@@ -653,4 +650,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 XswDS1G5ZJbtY5ayNjLH3w5GHBetE51LvV2avnYSR8IWAmUanThaC9CG93Q5ALd1gn7JWiY5OkoU-kLjfdV3uA
+# silkbot-seal: k1 868ihKWht8b4r5fwNV3yVwXwZ5N7VXnQQB_KD_sT2NFWP-tfnPMddJmUxR0QDvNcrB78Em3W8rq99ZLbN-hm3A

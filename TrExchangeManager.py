@@ -23,7 +23,7 @@ import webbrowser
 
 pName = 'FExchangeManager'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 SERVER_GAME_PETITION_REQUEST = 0x3080
 CLIENT_GAME_PETITION_RESPONSE = 0x3080
@@ -96,8 +96,6 @@ QtBind.createLabel(
 )
 QtBind.createLabel(
     gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 205, 12)
-btn_discord = QtBind.createButton(
-    gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
     COLOR_PRIMARY, 565, 11)
@@ -984,4 +982,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 7A98vR58-BWMlfgua1pDjxz_hqOHplIDzsDvVizMEI66Jm9YDMH333SF11eJz5ASgJFX9-mBi0wMEhM7WGIuMA
+# silkbot-seal: k1 znek-C3WmHuzkBuEeGAYwyRtx46vOaTgw30lIyZJHIb-pIbWIjkQQgddArWSbghzsmUyGXYfzxKpGYLtnRUdLQ

@@ -19,7 +19,7 @@ import webbrowser
 
 pName = 'FSilkroadBox'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
 COLOR_MUTED = '#9aa0ac'
@@ -57,7 +57,6 @@ QtBind.createLabel(gui, u'<font color="%s" size="4"><b>\U0001f4e6 %s</b></font>'
                    (COLOR_PRIMARY, pName), 12, 6)
 QtBind.createLabel(gui, '<font color="%s">v%s</font>' %
                    (COLOR_MUTED, pVersion), 190, 12)
-QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
                    COLOR_PRIMARY, 565, 11)
 QtBind.createLineEdit(gui, '', 12, 32, 696, 1)
@@ -550,4 +549,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 44Ms3tVzwW40bUYijqQR5f7vSuMtg4GTVBXrZ00xseQOIIIwEUdsy4aAZ_xzaN6pkKeeaYM-hETRZ5bWhVr47A
+# silkbot-seal: k1 O-dhToX3ZQybFNoSw4CbHmZBcHSZehflUuFs1EGLqvBVUk2ctNnsjvFbdpGd9rYv1zvbz0gpQ-pQScHU_gkB9g

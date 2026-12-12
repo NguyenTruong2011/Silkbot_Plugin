@@ -20,7 +20,7 @@ import webbrowser
 
 pName = 'FInventoryManager'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 LEGACY_CONFIG_DIRECTORY = 'InventoryManagerV1'
 
 # Verified on the target vSRO environment by FInventoryProtocolTester.
@@ -549,7 +549,6 @@ QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion),
 btn_dashboard_page = QtBind.createButton(gui, 'show_dashboard_page', 'Dashboard', 270, 6)
 btn_rules_page = QtBind.createButton(gui, 'show_rules_page', 'Inventory', 350, 6)
 btn_storage_page = QtBind.createButton(gui, 'show_storage_page', 'Storage', 420, 6)
-btn_discord = QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 485, 6)
 QtBind.createLabel(gui, u'<font color="%s"><b>\u269c Made By Silkbot</b></font>' % COLOR_PRIMARY, 580, 11)
 QtBind.createLineEdit(gui, '', 12, 30, 716, 1)
 
@@ -1758,4 +1757,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 7K4_2Y01FjRPAULzwEWFa5bDGNiX8wuEKf6SkLsSNlKGVFwrZRhyKU0WpNie8IW1SXksYpa_nT7eqbzt_iiJ8Q
+# silkbot-seal: k1 lUDREQwjz6hU56VTgF9SmxEAlluW369SMgVqD73Id4py9-QpcH2sv1ATUv2m397EaHA8DrwvexIYtb3vMqwUog

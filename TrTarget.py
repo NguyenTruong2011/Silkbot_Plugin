@@ -32,7 +32,7 @@ pName    = 'FTarget'
 pVersion = '1.0'
 
 CHAT_CMD = 'tg'   # fixed chat command word
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
 COLOR_LABEL = '#6b7280'
@@ -88,7 +88,6 @@ QtBind.createLabel(
     12, 6)
 QtBind.createLabel(
     gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 125, 12)
-QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' % COLOR_PRIMARY,
     565, 11)
@@ -553,4 +552,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 bu-uCh0VJTfconulZsNbkziXfhuJiIBXvX8Rc6Nz-lV98C2-dK-bpoXPHASwol6lFNzP_WEBiuUjaunaLng4Vw
+# silkbot-seal: k1 D9VfKrg500LSEJzzbJgd_pkXM7FMMZr-A3m94wR3w3fyiXDuaUtN2KSDne4B0GGo7STncfZM4cXpliwNwRgnLg

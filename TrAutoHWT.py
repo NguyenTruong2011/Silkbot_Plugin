@@ -23,7 +23,7 @@ import webbrowser
 pName = 'FAutoHWT'
 pVersion = '1.0'
 LEGACY_PLUGIN_NAME = 'FHWTGate'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 CHAT_PRIVATE = 2
 PROTOCOL = '#FHWTG'
@@ -2486,7 +2486,6 @@ QtBind.createLabel(
     145, 12)
 btnSchedule = QtBind.createButton(gui, 'show_schedule_clicked', 'Schedule & Profiles', 345, 6)
 btnGateBack = QtBind.createButton(gui, 'show_gate_clicked', '← Gate Setup', OFFSCREEN_X, 6)
-QtBind.createButton(gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' % COLOR_PRIMARY,
     565, 11)
@@ -2637,4 +2636,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 MHMWba7vqrqUhMJnC-5J1cNZa9SoSMuzNr9YTrvv6_WtOKGtRccTGOnKpVxuOdPYPaPxTSCtqy2Gv8afCtK2Ug
+# silkbot-seal: k1 5kvsOsTH3gZ96PCvxLgaco0gwS-PFkrpFKqYWciMiXG5hhkyrcRqXle9ig23QZtoaxLlb9_ubezknL6TLl0sEw

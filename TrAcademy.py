@@ -666,7 +666,14 @@ def OnCharacterList(CharList):
 			if charLevel < 40:
 				# Check setting
 				if QtBind.isChecked(gui,cbxSelectChar):
-					log("Plugin: Selecting character ["+charName+"] (Lower than level 40)")
+					# Silkbot (user, 2026-11-17): the HIGHEST level under 40, not the first of the list (36, 1, 1, 1 ->
+					# the 36; the server's order is not known). Same level: the first of the list.
+					best = character
+					for other in CharList:
+						if not other['is_deleting'] and other['level'] < 40 and other['level'] > best['level']:
+							best = other
+					charName = best['name']
+					log("Plugin: Selecting character ["+charName+"] (Lv."+str(best['level'])+", highest lower than level 40)")
 					select_character(charName)
 					return
 
@@ -1289,4 +1296,4 @@ else:
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 p9YdQjN42zyzGpf-XXJ-2v0i-u7PCNxtEdI365w8pL--_uEHLy9Zr7zfeVtUpLQtE_WPntxIcwYXAv6_plJ68g
+# silkbot-seal: k1 YLkgmYYvH7gD1BxPKLWdCwAzG-rB2W2h0w0lbDSID3M9Uwx6V9GN1m30d8m0SkhHSa6EIHQGS0qGfVjFbKcS_g

@@ -22,7 +22,7 @@ from threading import Timer
 
 pName = 'FPvpHelperV2'
 pVersion = '1.0'
-DISCORD_URL = 'https://discord.gg/eB9sGSMYBg'
+DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
 COLOR_MUTED = '#9aa0ac'
@@ -63,8 +63,6 @@ QtBind.createLabel(
     205, 12)
 chk_enabled = QtBind.createCheckBox(
     gui, 'enabled_changed', 'Enable', 250, 10)
-btn_discord = QtBind.createButton(
-    gui, 'discord_clicked', u'\U0001f4ac Discord', 462, 6)
 QtBind.createLabel(
     gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
     COLOR_PRIMARY,
@@ -817,4 +815,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 3DS6IdK0vWNKft4OPixsYefv1Lakmet9ahfjhz_ZguUhja54uPWiE5fxP0TB-2Tfi5y6iLrNqtg97uBTE4q4sQ
+# silkbot-seal: k1 rpLidUYBeb79RSc3YOcWVpAURGGFh3CdfSpOVWB1Y6dUSLHH4iuxD8xZFwqn2p34KsjY0-wjZ_R54kh_-VaiGA
