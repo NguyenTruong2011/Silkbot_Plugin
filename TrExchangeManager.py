@@ -1,7 +1,7 @@
 # Name: TrExchangeManager
 # Description: Automatically accepts exchange requests from trusted nearby players or optionally from all nearby guild members.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'FExchangeManager' (FExchangeManager.py).
 # The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
@@ -22,7 +22,7 @@ import webbrowser
 
 
 pName = 'FExchangeManager'
-pVersion = '1.0'
+pVersion = '1.3'  # S69 (2026-12-19): 1.1 buttons placed apart; 1.2 tick "Auto approve reply"; 1.3 texts in Vietnamese (user)
 DISCORD_URL = ''
 
 SERVER_GAME_PETITION_REQUEST = 0x3080
@@ -77,6 +77,9 @@ remote_confirmed = False
 approve_sent = False
 added_stack_count = 0
 skipped_stack_count = 0
+# S69 (2026-12-19, user): "Auto approve reply" - answer the trusted player's Confirm with our
+# Confirm, then Approve, also when this character puts nothing into the window.
+reply_active = False
 
 
 def fixed_width_text(content, width):
@@ -97,63 +100,65 @@ QtBind.createLabel(
 QtBind.createLabel(
     gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 205, 12)
 QtBind.createLabel(
-    gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
+    gui, u'<font color="%s"><b>⚜ Silkbot</b></font>' %
     COLOR_PRIMARY, 565, 11)
 QtBind.createLineEdit(gui, '', 12, 30, 696, 1)
 
 list_header_label = QtBind.createLabel(
     gui, fixed_width_text(
-        '<font color="%s"><b>ALLOWED PLAYERS</b></font>' % COLOR_PRIMARY,
+        '<font color="%s"><b>NGƯỜI CHƠI TIN CẬY</b></font>' % COLOR_PRIMARY,
         385),
     12, 43)
 list_help_label = QtBind.createLabel(
     gui,
     fixed_width_text(
-        '<font color="%s">Listed nearby players are always trusted.</font>' %
+        '<font color="%s">Người trong danh sách ở gần luôn được nhận lời.</font>' %
         COLOR_MUTED, 385),
     12,
     63
 )
 player_input = QtBind.createLineEdit(gui, '', 12, 87, 210, 22)
-btn_add = QtBind.createButton(gui, 'add_player_clicked', 'Add Player', 232, 85)
+btn_add = QtBind.createButton(gui, 'add_player_clicked', 'Thêm người', 228, 85)
 btn_remove = QtBind.createButton(
-    gui, 'remove_player_clicked', 'Remove Selected', 310, 85)
+    gui, 'remove_player_clicked', 'Xóa', 320, 85)
 item_manual_input = QtBind.createLineEdit(gui, '', OFFSCREEN_X, 87, 245, 22)
 inventory_combo = QtBind.createCombobox(gui, OFFSCREEN_X, 116, 220, 22)
 btn_refresh_inventory = QtBind.createButton(
-    gui, 'refresh_inventory_clicked', 'Refresh', OFFSCREEN_X, 114)
+    gui, 'refresh_inventory_clicked', 'Làm mới', OFFSCREEN_X, 114)
 btn_add_inventory = QtBind.createButton(
-    gui, 'add_inventory_item_clicked', 'Add', OFFSCREEN_X, 114)
+    gui, 'add_inventory_item_clicked', 'Thêm', OFFSCREEN_X, 114)
 player_list = QtBind.createList(gui, 12, 116, 385, 115)
 item_filter_list = QtBind.createList(gui, OFFSCREEN_X, 145, 385, 86)
-btn_save = QtBind.createButton(gui, 'save_clicked', 'Save Settings', 12, 242)
-btn_reload = QtBind.createButton(gui, 'reload_clicked', 'Reload', 120, 242)
-btn_list_mode = QtBind.createButton(gui, 'list_mode_clicked', 'Item Filters', 180, 242)
+btn_save = QtBind.createButton(gui, 'save_clicked', 'Lưu cài đặt', 12, 242)
+btn_reload = QtBind.createButton(gui, 'reload_clicked', 'Tải lại', 112, 242)
+btn_list_mode = QtBind.createButton(gui, 'list_mode_clicked', 'Đồ tự đưa', 195, 242)
 btn_copy_mode = QtBind.createButton(
-    gui, 'copy_mode_clicked', 'Copy Filters', OFFSCREEN_X, 242)
+    gui, 'copy_mode_clicked', 'Chép sang NV khác', OFFSCREEN_X, 242)
 copy_target_combo = QtBind.createCombobox(gui, OFFSCREEN_X, 87, 285, 22)
 btn_copy_confirm = QtBind.createButton(
-    gui, 'copy_filters_clicked', 'Copy', OFFSCREEN_X, 85)
+    gui, 'copy_filters_clicked', 'Chép', OFFSCREEN_X, 85)
 accept_guild_checkbox = QtBind.createCheckBox(
-    gui, 'accept_guild_changed', 'Accept all nearby guild members', 12, 274)
+    gui, 'accept_guild_changed', 'Nhận lời mọi người cùng guild ở gần', 12, 274)
 reject_unauthorized_checkbox = QtBind.createCheckBox(
-    gui, 'reject_unauthorized_changed', 'Reject unauthorized requests', 230, 274)
+    gui, 'reject_unauthorized_changed', 'Từ chối người lạ', 252, 274)
+auto_approve_checkbox = QtBind.createCheckBox(
+    gui, 'auto_approve_changed', 'Tự Xác nhận + Đồng ý khi người kia xác nhận', 12, 298)
 
 QtBind.createLineEdit(gui, '', 414, 43, 1, 242)
 QtBind.createLabel(
-    gui, '<font color="%s"><b>LIVE STATUS</b></font>' % COLOR_PRIMARY,
+    gui, '<font color="%s"><b>TRẠNG THÁI</b></font>' % COLOR_PRIMARY,
     432, 43)
-QtBind.createLabel(gui, '<font color="%s"><b>State</b></font>' % COLOR_MUTED,
+QtBind.createLabel(gui, '<font color="%s"><b>Tình trạng</b></font>' % COLOR_MUTED,
                    432, 72)
 state_label = QtBind.createLabel(
     gui,
     fixed_width_text(
-        '<font color="%s"><b>READY</b></font>' % COLOR_SUCCESS, 258),
+        '<font color="%s"><b>SẴN SÀNG</b></font>' % COLOR_SUCCESS, 258),
     432,
     91
 )
 QtBind.createLabel(
-    gui, '<font color="%s"><b>Last requester</b></font>' % COLOR_MUTED,
+    gui, '<font color="%s"><b>Người gửi gần nhất</b></font>' % COLOR_MUTED,
     432, 126)
 requester_label = QtBind.createLabel(
     gui,
@@ -162,18 +167,18 @@ requester_label = QtBind.createLabel(
     145
 )
 QtBind.createLabel(
-    gui, '<font color="%s"><b>Authorization</b></font>' % COLOR_MUTED,
+    gui, '<font color="%s"><b>Quyền</b></font>' % COLOR_MUTED,
     432, 180)
 authorization_label = QtBind.createLabel(
     gui,
-    fixed_width_text('<font color="%s">Waiting for a request</font>' %
+    fixed_width_text('<font color="%s">Chờ lời mời</font>' %
                      COLOR_MUTED, 258),
     432,
     199
 )
 status_label = QtBind.createLabel(
     gui,
-    fixed_width_text('<font color="%s">Ready</font>' % COLOR_MUTED, 258),
+    fixed_width_text('<font color="%s">Sẵn sàng</font>' % COLOR_MUTED, 258),
     432,
     250
 )
@@ -220,25 +225,25 @@ def refresh_list_mode():
         QtBind.setText(
             gui, list_header_label,
             fixed_width_text(
-                '<font color="%s"><b>ALLOWED PLAYERS</b></font>' %
+                '<font color="%s"><b>NGƯỜI CHƠI TIN CẬY</b></font>' %
                 COLOR_PRIMARY, 385))
         QtBind.setText(
             gui, list_help_label,
             fixed_width_text(
-                '<font color="%s">Listed nearby players are always trusted.</font>' %
+                '<font color="%s">Người trong danh sách ở gần luôn được nhận lời.</font>' %
                 COLOR_MUTED, 385))
-        QtBind.setText(gui, btn_add, 'Add Player')
-        QtBind.setText(gui, btn_remove, 'Remove Selected')
-        QtBind.setText(gui, btn_list_mode, 'Item Filters')
+        QtBind.setText(gui, btn_add, 'Thêm người')
+        QtBind.setText(gui, btn_remove, 'Xóa')
+        QtBind.setText(gui, btn_list_mode, 'Đồ tự đưa')
         QtBind.move(gui, player_input, 12, 87)
         QtBind.move(gui, item_manual_input, OFFSCREEN_X, 87)
         QtBind.move(gui, inventory_combo, OFFSCREEN_X, 87)
         QtBind.move(gui, btn_refresh_inventory, OFFSCREEN_X, 85)
         QtBind.move(gui, btn_add_inventory, OFFSCREEN_X, 114)
-        QtBind.move(gui, btn_add, 232, 85)
-        QtBind.move(gui, btn_remove, 310, 85)
-        QtBind.move(gui, btn_reload, 120, 242)
-        QtBind.move(gui, btn_list_mode, 180, 242)
+        QtBind.move(gui, btn_add, 228, 85)
+        QtBind.move(gui, btn_remove, 320, 85)
+        QtBind.move(gui, btn_reload, 112, 242)
+        QtBind.move(gui, btn_list_mode, 195, 242)
         QtBind.move(gui, player_list, 12, 116)
         QtBind.move(gui, item_filter_list, OFFSCREEN_X, 145)
         QtBind.move(gui, btn_copy_mode, OFFSCREEN_X, 242)
@@ -248,28 +253,28 @@ def refresh_list_mode():
         QtBind.setText(
             gui, list_header_label,
             fixed_width_text(
-                '<font color="%s"><b>AUTO ITEM FILTERS</b></font>' %
+                '<font color="%s"><b>ĐỒ TỰ ĐƯA</b></font>' %
                 COLOR_PRIMARY, 385))
         QtBind.setText(
             gui, list_help_label,
             fixed_width_text(
-                '<font color="%s">Type an item or select it from inventory.</font>' %
+                '<font color="%s">Gõ tên món đồ hoặc chọn từ túi đồ.</font>' %
                 COLOR_MUTED, 385))
-        QtBind.setText(gui, btn_add, 'Add Typed')
-        QtBind.setText(gui, btn_remove, 'Remove')
-        QtBind.setText(gui, btn_list_mode, 'Players')
+        QtBind.setText(gui, btn_add, 'Thêm tên gõ')
+        QtBind.setText(gui, btn_remove, 'Xóa')
+        QtBind.setText(gui, btn_list_mode, 'Người chơi')
         QtBind.move(gui, player_input, OFFSCREEN_X, 87)
         QtBind.move(gui, item_manual_input, 12, 87)
         QtBind.move(gui, inventory_combo, 12, 116)
         QtBind.move(gui, btn_refresh_inventory, 240, 114)
-        QtBind.move(gui, btn_add_inventory, 310, 114)
+        QtBind.move(gui, btn_add_inventory, 323, 114)
         QtBind.move(gui, btn_add, 265, 85)
         QtBind.move(gui, btn_reload, OFFSCREEN_X, 242)
-        QtBind.move(gui, btn_list_mode, 110, 242)
-        QtBind.move(gui, btn_remove, 190, 242)
+        QtBind.move(gui, btn_list_mode, 112, 242)
+        QtBind.move(gui, btn_remove, 195, 242)
         QtBind.move(gui, player_list, OFFSCREEN_X, 116)
         QtBind.move(gui, item_filter_list, 12, 145)
-        QtBind.move(gui, btn_copy_mode, 270, 242)
+        QtBind.move(gui, btn_copy_mode, 278, 242)
         QtBind.move(gui, copy_target_combo, OFFSCREEN_X, 87)
         QtBind.move(gui, btn_copy_confirm, OFFSCREEN_X, 85)
         refresh_inventory_items()
@@ -277,14 +282,14 @@ def refresh_list_mode():
         QtBind.setText(
             gui, list_header_label,
             fixed_width_text(
-                '<font color="%s"><b>COPY ITEM FILTERS</b></font>' %
+                '<font color="%s"><b>CHÉP DANH SÁCH ĐỒ</b></font>' %
                 COLOR_PRIMARY, 385))
         QtBind.setText(
             gui, list_help_label,
             fixed_width_text(
-                '<font color="%s">Select another character config as the target.</font>' %
+                '<font color="%s">Chọn nhân vật nhận danh sách.</font>' %
                 COLOR_MUTED, 385))
-        QtBind.setText(gui, btn_list_mode, 'Back to Items')
+        QtBind.setText(gui, btn_list_mode, 'Quay lại')
         QtBind.move(gui, player_input, OFFSCREEN_X, 87)
         QtBind.move(gui, item_manual_input, OFFSCREEN_X, 87)
         QtBind.move(gui, inventory_combo, OFFSCREEN_X, 87)
@@ -318,7 +323,7 @@ def get_config_path():
 def save_settings():
     path = get_config_path()
     if not path:
-        set_status('Join the game before saving', COLOR_WARNING)
+        set_status('Vào game rồi mới lưu được', COLOR_WARNING)
         return False
     try:
         folder = os.path.dirname(path)
@@ -331,13 +336,15 @@ def save_settings():
                 'accept_guild_members': QtBind.isChecked(
                     gui, accept_guild_checkbox),
                 'reject_unauthorized': QtBind.isChecked(
-                    gui, reject_unauthorized_checkbox)
+                    gui, reject_unauthorized_checkbox),
+                'auto_approve_reply': QtBind.isChecked(
+                    gui, auto_approve_checkbox)
             }, config_file, indent=4, sort_keys=True)
-        set_status('Settings saved', COLOR_SUCCESS)
+        set_status('Đã lưu cài đặt', COLOR_SUCCESS)
         log('[%s] Settings saved.' % pName)
         return True
     except (OSError, IOError, ValueError, TypeError) as error:
-        set_status('Settings could not be saved', COLOR_ERROR)
+        set_status('Không lưu được cài đặt', COLOR_ERROR)
         log('[%s] Settings save error: %s' % (pName, error))
         return False
 
@@ -347,6 +354,7 @@ def load_settings():
     del item_filters[:]
     QtBind.setChecked(gui, accept_guild_checkbox, False)
     QtBind.setChecked(gui, reject_unauthorized_checkbox, False)
+    QtBind.setChecked(gui, auto_approve_checkbox, False)
     path = get_config_path()
     if path and os.path.isfile(path):
         try:
@@ -378,12 +386,15 @@ def load_settings():
             QtBind.setChecked(
                 gui, reject_unauthorized_checkbox,
                 bool(data.get('reject_unauthorized', False)))
-            set_status('Settings loaded', COLOR_SUCCESS)
+            QtBind.setChecked(
+                gui, auto_approve_checkbox,
+                bool(data.get('auto_approve_reply', False)))
+            set_status('Đã tải cài đặt', COLOR_SUCCESS)
         except (OSError, IOError, ValueError, TypeError) as error:
-            set_status('Settings could not be loaded', COLOR_ERROR)
+            set_status('Không tải được cài đặt', COLOR_ERROR)
             log('[%s] Settings load error: %s' % (pName, error))
     else:
-        set_status('New character settings', COLOR_MUTED)
+        set_status('Nhân vật chưa có cài đặt', COLOR_MUTED)
     refresh_list_mode()
 
 
@@ -444,11 +455,11 @@ def add_player_clicked():
     else:
         value = normalize_name(QtBind.text(gui, item_manual_input))
     if not value:
-        set_status('Enter a player or item name', COLOR_WARNING)
+        set_status('Nhập tên người chơi hoặc món đồ', COLOR_WARNING)
         return
     values = allowed_players if list_mode == 'players' else item_filters
     if any(existing.lower() == value.lower() for existing in values):
-        set_status('Entry is already listed', COLOR_WARNING)
+        set_status('Tên này đã có trong danh sách', COLOR_WARNING)
         return
     values.append(value)
     if list_mode == 'players':
@@ -456,7 +467,7 @@ def add_player_clicked():
     else:
         QtBind.clear(gui, item_manual_input)
     refresh_player_list()
-    set_status('Added %s' % value, COLOR_SUCCESS)
+    set_status('Đã thêm %s' % value, COLOR_SUCCESS)
 
 
 def remove_player_clicked():
@@ -464,11 +475,11 @@ def remove_player_clicked():
     index = QtBind.currentIndex(gui, list_widget)
     values = allowed_players if list_mode == 'players' else item_filters
     if index < 0 or index >= len(values):
-        set_status('Select an entry to remove', COLOR_WARNING)
+        set_status('Chọn một dòng để xóa', COLOR_WARNING)
         return
     name = values.pop(index)
     refresh_player_list()
-    set_status('Removed %s' % name, COLOR_SUCCESS)
+    set_status('Đã xóa %s' % name, COLOR_SUCCESS)
 
 
 def save_clicked():
@@ -484,8 +495,8 @@ def list_mode_clicked():
     else:
         list_mode = 'items'
     refresh_list_mode()
-    set_status('Editing %s' %
-               ('item filters' if list_mode == 'items' else 'allowed players'),
+    set_status('Đang sửa %s' %
+               ('danh sách đồ tự đưa' if list_mode == 'items' else 'danh sách người tin cậy'),
                COLOR_MUTED)
 
 
@@ -501,7 +512,7 @@ def refresh_copy_targets():
     current_path = get_config_path()
     folder = os.path.join(get_config_dir(), pName)
     if not os.path.isdir(folder):
-        set_status('No character configs found', COLOR_WARNING)
+        set_status('Chưa có nhân vật nào lưu cài đặt', COLOR_WARNING)
         return
     current_normalized = os.path.normcase(os.path.abspath(current_path)) \
         if current_path else ''
@@ -514,16 +525,16 @@ def refresh_copy_targets():
         copy_target_paths.append(path)
         QtBind.append(gui, copy_target_combo, os.path.splitext(filename)[0])
     if copy_target_paths:
-        set_status('%d copy target(s) available' % len(copy_target_paths),
+        set_status('Có %d nhân vật để chép sang' % len(copy_target_paths),
                    COLOR_SUCCESS)
     else:
-        set_status('No other character configs found', COLOR_WARNING)
+        set_status('Không có nhân vật khác đã lưu cài đặt', COLOR_WARNING)
 
 
 def copy_filters_clicked():
     index = QtBind.currentIndex(gui, copy_target_combo)
     if index < 0 or index >= len(copy_target_paths):
-        set_status('Select a target character config', COLOR_WARNING)
+        set_status('Chọn nhân vật nhận danh sách', COLOR_WARNING)
         return
     target_path = copy_target_paths[index]
     try:
@@ -537,11 +548,11 @@ def copy_filters_clicked():
             json.dump(target_data, config_file, indent=4, sort_keys=True)
         os.replace(temp_path, target_path)
         target_name = os.path.splitext(os.path.basename(target_path))[0]
-        set_status('Filters copied to %s' % target_name, COLOR_SUCCESS)
+        set_status('Đã chép danh sách đồ sang %s' % target_name, COLOR_SUCCESS)
         log('[%s] Copied %d item filter(s) to config [%s].' %
             (pName, len(item_filters), target_name))
     except (OSError, IOError, ValueError, TypeError) as error:
-        set_status('Item filters could not be copied', COLOR_ERROR)
+        set_status('Không chép được danh sách đồ', COLOR_ERROR)
         log('[%s] Item filter copy error: %s' % (pName, error))
 
 
@@ -560,7 +571,7 @@ def refresh_inventory_items():
             names.setdefault(name.lower(), name)
     for key in sorted(names):
         QtBind.append(gui, inventory_combo, names[key])
-    set_status('%d inventory item name(s) loaded' % len(names), COLOR_SUCCESS)
+    set_status('Đã đọc %d tên đồ trong túi' % len(names), COLOR_SUCCESS)
 
 
 def refresh_inventory_clicked():
@@ -570,28 +581,35 @@ def refresh_inventory_clicked():
 def add_inventory_item_clicked():
     value = normalize_name(QtBind.text(gui, inventory_combo))
     if not value:
-        set_status('Select an inventory item', COLOR_WARNING)
+        set_status('Chọn một món trong túi', COLOR_WARNING)
         return
     if any(existing.lower() == value.lower() for existing in item_filters):
-        set_status('Item is already listed', COLOR_WARNING)
+        set_status('Món này đã có trong danh sách', COLOR_WARNING)
         return
     item_filters.append(value)
     refresh_player_list()
-    set_status('Added %s' % value, COLOR_SUCCESS)
+    set_status('Đã thêm %s' % value, COLOR_SUCCESS)
 
 
 def accept_guild_changed(checked):
     if checked:
-        set_status('Nearby guild members will be accepted', COLOR_SUCCESS)
+        set_status('Sẽ nhận lời người cùng guild ở gần', COLOR_SUCCESS)
     else:
-        set_status('Guild-wide acceptance disabled', COLOR_MUTED)
+        set_status('Không nhận lời theo guild', COLOR_MUTED)
 
 
 def reject_unauthorized_changed(checked):
     if checked:
-        set_status('Unauthorized requests will be rejected', COLOR_WARNING)
+        set_status('Sẽ từ chối người lạ', COLOR_WARNING)
     else:
-        set_status('Unauthorized requests remain manual', COLOR_MUTED)
+        set_status('Người lạ: để bạn tự trả lời', COLOR_MUTED)
+
+
+def auto_approve_changed(checked):
+    if checked:
+        set_status('Sẽ tự Xác nhận và Đồng ý với người tin cậy', COLOR_SUCCESS)
+    else:
+        set_status('Xác nhận / Đồng ý: bạn tự bấm', COLOR_MUTED)
 
 
 def reload_clicked():
@@ -601,9 +619,9 @@ def reload_clicked():
 def discord_clicked():
     try:
         webbrowser.open(DISCORD_URL)
-        set_status('Opening Discord invite...', COLOR_SUCCESS)
+        set_status('Đang mở Discord...', COLOR_SUCCESS)
     except Exception as error:
-        set_status('Could not open Discord invite', COLOR_ERROR)
+        set_status('Không mở được Discord', COLOR_ERROR)
         log('[%s] Discord link error: %s' % (pName, error))
 
 
@@ -626,7 +644,7 @@ def clear_transfer_state():
     global transfer_slots, awaiting_inventory_slot
     global next_action_at, action_deadline, automatic_transfer
     global local_confirm_sent, local_confirmed, remote_confirmed, approve_sent
-    global added_stack_count, skipped_stack_count
+    global added_stack_count, skipped_stack_count, reply_active
     pending_requester_name = ''
     active_requester_name = ''
     del transfer_slots[:]
@@ -640,6 +658,7 @@ def clear_transfer_state():
     approve_sent = False
     added_stack_count = 0
     skipped_stack_count = 0
+    reply_active = False
 
 
 def reset_exchange_state(message='Ready'):
@@ -648,7 +667,7 @@ def reset_exchange_state(message='Ready'):
     active_requester_uid = 0
     clear_transfer_state()
     clear_command()
-    set_state('READY', COLOR_SUCCESS)
+    set_state('SẴN SÀNG', COLOR_SUCCESS)
     set_status(message, COLOR_MUTED)
 
 
@@ -657,11 +676,11 @@ def cancel_automatic_exchange(reason):
     automatic_transfer = False
     awaiting_inventory_slot = -1
     inject_joymax(CLIENT_EXCHANGE_CANCEL_REQUEST, b'', False)
-    set_state('TRANSFER CANCELLED', COLOR_ERROR)
+    set_state('ĐÃ HỦY CHUYỂN ĐỒ', COLOR_ERROR)
     set_status(reason, COLOR_ERROR)
     log('[%s] Automatic exchange cancelled: %s' % (pName, reason))
     if active_requester_name:
-        send_private(active_requester_name, 'Exchange cancelled: %s' % reason)
+        send_private(active_requester_name, 'Đã hủy trao đổi: %s' % reason)
     clear_command()
 
 
@@ -685,10 +704,10 @@ def prepare_automatic_transfer(requested_items, cancel_if_empty):
     if not slots:
         missing = ', '.join(requested_items)
         if cancel_if_empty:
-            cancel_automatic_exchange('Item not found: %s' % missing)
+            cancel_automatic_exchange('Không có món: %s' % missing)
         else:
-            set_state('EXCHANGE OPEN', COLOR_SUCCESS)
-            set_status('No filtered items are available', COLOR_WARNING)
+            set_state('ĐANG TRAO ĐỔI', COLOR_SUCCESS)
+            set_status('Trong túi không có món nào trong danh sách', COLOR_WARNING)
             log('[%s] No inventory items matched configured filters.' % pName)
         return
     added_stack_count = 0
@@ -696,9 +715,9 @@ def prepare_automatic_transfer(requested_items, cancel_if_empty):
     transfer_slots[:] = slots[:MAX_EXCHANGE_ITEM_SLOTS]
     automatic_transfer = True
     next_action_at = time.time() + ACTION_DELAY_SECONDS
-    set_state('ADDING ITEMS', COLOR_WARNING)
+    set_state('ĐANG BỎ ĐỒ', COLOR_WARNING)
     display_items = ', '.join(requested_items)
-    set_status('%d item slot(s) queued' % len(transfer_slots),
+    set_status('Chờ bỏ %d ô đồ' % len(transfer_slots),
                COLOR_WARNING)
     log('[%s] Queued %d inventory item slot(s) matching [%s] for %s; %d remain '
         'beyond the 12-item exchange window.' %
@@ -716,22 +735,46 @@ def continue_with_added_stacks(reason):
     awaiting_inventory_slot = -1
     action_deadline = 0.0
     next_action_at = time.time() + ACTION_DELAY_SECONDS
-    set_state('PARTIAL TRANSFER', COLOR_WARNING)
-    set_status('%d item slot(s) added; continuing exchange' % added_stack_count,
+    set_state('CHUYỂN MỘT PHẦN', COLOR_WARNING)
+    set_status('Đã bỏ %d ô đồ; tiếp tục trao đổi' % added_stack_count,
                COLOR_WARNING)
     log('[%s] %s; continuing with %d successfully added item slot(s).' %
         (pName, reason, added_stack_count))
 
 
+def reply_wanted():
+    # The window was opened with a trusted player (active_requester_uid is only set
+    # for an authorized request) and this character is not adding items itself.
+    return (active_requester_uid and not automatic_transfer and
+            QtBind.isChecked(gui, auto_approve_checkbox))
+
+
+def maybe_send_reply_confirm():
+    global reply_active, local_confirm_sent, action_deadline
+    if not reply_wanted() or not remote_confirmed or local_confirm_sent:
+        return
+    # Only after the other player confirmed: its items are fixed from then on.
+    inject_joymax(CLIENT_EXCHANGE_CONFIRM_REQUEST, b'', False)
+    reply_active = True
+    local_confirm_sent = True
+    action_deadline = time.time() + ACTION_TIMEOUT_SECONDS
+    set_state('ĐANG XÁC NHẬN', COLOR_WARNING)
+    set_status('%s đã xác nhận; đang xác nhận' % active_requester_name, COLOR_WARNING)
+    log('[%s] Auto approve reply: %s confirmed, sending Confirm.' %
+        (pName, active_requester_name))
+
+
 def maybe_send_approve():
     global approve_sent, action_deadline
-    if (automatic_transfer and local_confirmed and remote_confirmed and
-            not approve_sent):
+    if ((automatic_transfer or reply_active) and local_confirmed and
+            remote_confirmed and not approve_sent):
         inject_joymax(CLIENT_EXCHANGE_APPROVE_REQUEST, b'', False)
         approve_sent = True
         action_deadline = time.time() + ACTION_TIMEOUT_SECONDS
-        set_state('APPROVING', COLOR_WARNING)
-        set_status('Both players confirmed; approving exchange', COLOR_WARNING)
+        set_state('ĐANG ĐỒNG Ý', COLOR_WARNING)
+        set_status('Hai bên đã xác nhận; đang đồng ý', COLOR_WARNING)
+        if reply_active:
+            log('[%s] Auto approve reply: sending Approve.' % pName)
 
 
 def handle_chat(t, player, msg):
@@ -745,36 +788,36 @@ def handle_chat(t, player, msg):
     item_name = command_match.group(1).strip()
     sender = normalize_name(player)
     if not item_name:
-        send_private(sender, 'Usage: EXC <Item Name>')
+        send_private(sender, 'Cách dùng: EXC <tên món đồ>')
         return
     if not is_command_authorized(sender):
         log('[%s] Ignored unauthorized EXC command from %s.' % (pName, sender))
-        send_private(sender, 'Exchange command denied: you are not authorized.')
+        send_private(sender, 'Lệnh trao đổi bị từ chối: bạn không có trong danh sách.')
         return
     if active_requester_uid:
         if sender.lower() != active_requester_name.lower():
-            send_private(sender, 'Exchange command busy: another player is active.')
+            send_private(sender, 'Đang bận: đang trao đổi với người khác.')
             return
         if automatic_transfer or local_confirm_sent:
-            send_private(sender, 'Exchange command busy: transfer already started.')
+            send_private(sender, 'Đang bận: đã bắt đầu chuyển đồ.')
             return
         command_sender = sender
         command_item_name = item_name
         command_expires_at = time.time() + COMMAND_TIMEOUT_SECONDS
         prepare_automatic_transfer([item_name], True)
-        send_private(sender, 'Adding %s to the open exchange.' % item_name)
+        send_private(sender, 'Đang bỏ %s vào cửa sổ trao đổi.' % item_name)
         return
     if pending_requester_uid:
-        send_private(sender, 'Exchange command busy: another exchange is active.')
+        send_private(sender, 'Đang bận: đang có trao đổi khác.')
         return
     command_sender = sender
     command_item_name = item_name
     command_expires_at = time.time() + COMMAND_TIMEOUT_SECONDS
-    set_state('COMMAND READY', COLOR_SUCCESS)
-    set_status('Waiting for %s to request exchange' % sender, COLOR_WARNING)
+    set_state('LỆNH SẴN SÀNG', COLOR_SUCCESS)
+    set_status('Chờ %s gửi trao đổi' % sender, COLOR_WARNING)
     log('[%s] EXC command accepted from %s for item [%s].' %
         (pName, sender, item_name))
-    send_private(sender, 'Exchange ready for %s. Send exchange request.' % item_name)
+    send_private(sender, 'Đã sẵn sàng đưa %s. Hãy gửi trao đổi.' % item_name)
 
 
 def event_loop():
@@ -784,24 +827,29 @@ def event_loop():
     if command_expires_at and now >= command_expires_at and not automatic_transfer:
         expired_sender = command_sender
         clear_command()
-        set_state('READY', COLOR_SUCCESS)
-        set_status('EXC command expired', COLOR_WARNING)
+        set_state('SẴN SÀNG', COLOR_SUCCESS)
+        set_status('Lệnh EXC đã hết hạn', COLOR_WARNING)
         if expired_sender:
-            send_private(expired_sender, 'Exchange command expired.')
+            send_private(expired_sender, 'Lệnh trao đổi đã hết hạn.')
 
+    if reply_active and not automatic_transfer:
+        # No answer to our Confirm / Approve: give up quietly, the player can finish by hand.
+        if action_deadline and now >= action_deadline:
+            reply_timed_out()
+        return
     if not automatic_transfer:
         return
     if awaiting_inventory_slot >= 0:
         if action_deadline and now >= action_deadline:
-            cancel_automatic_exchange('Timed out while adding an item')
+            cancel_automatic_exchange('Quá lâu khi bỏ đồ')
         return
     if local_confirm_sent and not local_confirmed:
         if action_deadline and now >= action_deadline:
-            cancel_automatic_exchange('Timed out while confirming exchange')
+            cancel_automatic_exchange('Quá lâu khi xác nhận')
         return
     if approve_sent:
         if action_deadline and now >= action_deadline:
-            cancel_automatic_exchange('Timed out while approving exchange')
+            cancel_automatic_exchange('Quá lâu khi đồng ý')
         return
     if next_action_at and now < next_action_at:
         return
@@ -815,25 +863,35 @@ def event_loop():
         awaiting_inventory_slot = slot
         action_deadline = now + ACTION_TIMEOUT_SECONDS
         next_action_at = 0.0
-        set_status('Adding inventory slot %d' % slot, COLOR_WARNING)
+        set_status('Đang bỏ ô túi %d' % slot, COLOR_WARNING)
         return
     if not local_confirm_sent:
         inject_joymax(CLIENT_EXCHANGE_CONFIRM_REQUEST, b'', False)
         local_confirm_sent = True
         action_deadline = now + ACTION_TIMEOUT_SECONDS
-        set_state('CONFIRMING', COLOR_WARNING)
-        set_status('All stacks added; confirming exchange', COLOR_WARNING)
+        set_state('ĐANG XÁC NHẬN', COLOR_WARNING)
+        set_status('Đã bỏ đủ đồ; đang xác nhận', COLOR_WARNING)
+
+
+def reply_timed_out():
+    global reply_active, action_deadline
+    reply_active = False
+    action_deadline = 0.0
+    set_state('ĐANG TRAO ĐỔI', COLOR_WARNING)
+    set_status('Server không trả lời; bạn tự bấm tiếp', COLOR_WARNING)
+    log('[%s] Auto approve reply: no answer within %d s, left to the player.' %
+        (pName, int(ACTION_TIMEOUT_SECONDS)))
 
 
 def handle_unauthorized_request(log_message):
     if QtBind.isChecked(gui, reject_unauthorized_checkbox):
         inject_joymax(CLIENT_GAME_PETITION_RESPONSE, b'\x01\x00', False)
-        set_state('REQUEST REJECTED', COLOR_ERROR)
-        set_status('Unauthorized exchange request rejected', COLOR_ERROR)
+        set_state('ĐÃ TỪ CHỐI', COLOR_ERROR)
+        set_status('Đã từ chối trao đổi của người lạ', COLOR_ERROR)
         log('[%s] Rejected exchange request: %s' % (pName, log_message))
         return False
 
-    set_status('Exchange request left for manual handling', COLOR_WARNING)
+    set_status('Lời mời trao đổi: để bạn tự trả lời', COLOR_WARNING)
     log('[%s] Exchange request left for manual handling: %s' %
         (pName, log_message))
     return True
@@ -841,12 +899,12 @@ def handle_unauthorized_request(log_message):
 
 def teleported():
     load_settings()
-    reset_exchange_state('Ready for exchange requests')
+    reset_exchange_state('Sẵn sàng nhận trao đổi')
 
 
 def disconnected():
-    reset_exchange_state('Waiting for connection')
-    set_state('DISCONNECTED', COLOR_MUTED)
+    reset_exchange_state('Chờ kết nối')
+    set_state('MẤT KẾT NỐI', COLOR_MUTED)
 
 
 def handle_joymax(opcode, data):
@@ -867,19 +925,19 @@ def handle_joymax(opcode, data):
         requester_name = resolve_requester(requester_uid)
         if not requester_name:
             set_requester('UID %u' % requester_uid,
-                          'Nearby player name not found', COLOR_WARNING)
+                          'Không thấy tên người chơi ở gần', COLOR_WARNING)
             return handle_unauthorized_request(
                 'UID %u could not be resolved' % requester_uid)
 
         authorization = ''
         if is_allowed(requester_name):
-            authorization = 'Allowed player'
+            authorization = 'Người tin cậy'
         elif (QtBind.isChecked(gui, accept_guild_checkbox) and
               guild_contains_name(requester_name)):
-            authorization = 'Guild member option enabled'
+            authorization = 'Cùng guild (đã bật)'
 
         if not authorization:
-            set_requester(requester_name, 'Not authorized', COLOR_WARNING)
+            set_requester(requester_name, 'Không có quyền', COLOR_WARNING)
             return handle_unauthorized_request(
                 '%s is not authorized' % requester_name)
 
@@ -887,8 +945,8 @@ def handle_joymax(opcode, data):
         pending_requester_name = requester_name
         inject_joymax(CLIENT_GAME_PETITION_RESPONSE, b'\x01\x01', False)
         set_requester(requester_name, authorization, COLOR_SUCCESS)
-        set_state('ACCEPTING REQUEST', COLOR_WARNING)
-        set_status('Accepting exchange from %s' % requester_name, COLOR_SUCCESS)
+        set_state('ĐANG NHẬN LỜI', COLOR_WARNING)
+        set_status('Đang nhận lời trao đổi với %s' % requester_name, COLOR_SUCCESS)
         log('[%s] Auto-accepted exchange request from %s (UID %u).' %
             (pName, requester_name, requester_uid))
 
@@ -900,8 +958,8 @@ def handle_joymax(opcode, data):
                 active_requester_name = pending_requester_name
                 pending_requester_uid = 0
                 pending_requester_name = ''
-                set_state('EXCHANGE OPEN', COLOR_SUCCESS)
-                set_status('Authorized exchange is open', COLOR_SUCCESS)
+                set_state('ĐANG TRAO ĐỔI', COLOR_SUCCESS)
+                set_status('Đã mở trao đổi với người tin cậy', COLOR_SUCCESS)
                 if (command_sender and
                         command_sender.lower() == active_requester_name.lower() and
                         time.time() < command_expires_at):
@@ -927,49 +985,52 @@ def handle_joymax(opcode, data):
             elif data and data[0] == 2:
                 if added_stack_count:
                     continue_with_added_stacks(
-                        'Receiver inventory rejected the next stack')
+                        'Túi người nhận không nhận thêm đồ')
                 else:
                     cancel_automatic_exchange(
-                        'Item rejected; receiver inventory may be full')
+                        'Đồ bị từ chối; có thể túi người nhận đã đầy')
 
     elif opcode == SERVER_EXCHANGE_CONFIRM_RESPONSE:
-        if automatic_transfer and data and data[0] == 1:
+        if (automatic_transfer or reply_active) and data and data[0] == 1:
             local_confirmed = True
             action_deadline = 0.0
-            set_state('WAITING FOR PLAYER', COLOR_WARNING)
-            set_status('Waiting for the other player to confirm', COLOR_WARNING)
+            set_state('CHỜ NGƯỜI KIA', COLOR_WARNING)
+            set_status('Chờ người kia xác nhận', COLOR_WARNING)
             maybe_send_approve()
 
     elif opcode == SERVER_EXCHANGE_REMOTE_CONFIRMED:
         if automatic_transfer:
             remote_confirmed = True
             maybe_send_approve()
+        elif reply_wanted():
+            remote_confirmed = True
+            maybe_send_reply_confirm()
 
     elif opcode == SERVER_EXCHANGE_APPROVE_RESPONSE:
-        if automatic_transfer and data and data[0] == 1:
+        if (automatic_transfer or reply_active) and data and data[0] == 1:
             action_deadline = 0.0
-            set_state('APPROVED', COLOR_SUCCESS)
-            set_status('Waiting for exchange completion', COLOR_SUCCESS)
+            set_state('ĐÃ ĐỒNG Ý', COLOR_SUCCESS)
+            set_status('Chờ trao đổi xong', COLOR_SUCCESS)
 
     elif opcode == SERVER_EXCHANGE_COMPLETED:
         completed_player = active_requester_name
         completed_item = command_item_name
         completed_stacks = added_stack_count
         remaining_stacks = skipped_stack_count
-        reset_exchange_state('Exchange completed')
+        reset_exchange_state('Trao đổi xong')
         if completed_player and completed_item:
-            message = 'Exchange completed: %s (%d item slot(s))' % (
+            message = 'Trao đổi xong: %s (%d ô đồ)' % (
                 completed_item, completed_stacks)
             if remaining_stacks:
-                message += '; %d item slot(s) remain' % remaining_stacks
+                message += '; còn %d ô đồ' % remaining_stacks
             send_private(completed_player, message)
 
     elif opcode == SERVER_EXCHANGE_CANCELED:
-        reset_exchange_state('Exchange cancelled')
+        reset_exchange_state('Đã hủy trao đổi')
 
     elif opcode == SERVER_EXCHANGE_EXIT_RESPONSE:
         if data and data[0] in (1, 2):
-            reset_exchange_state('Exchange closed')
+            reset_exchange_state('Đã đóng trao đổi')
 
     return True
 
@@ -982,4 +1043,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 znek-C3WmHuzkBuEeGAYwyRtx46vOaTgw30lIyZJHIb-pIbWIjkQQgddArWSbghzsmUyGXYfzxKpGYLtnRUdLQ
+# silkbot-seal: k1 6u-yhU0ZtbY3dwxNHkAkKHQEf8fwLrXDIkkHtE6a8fjIoyrLU31PRZkn7iG327wTj_Ssc67eFD-qC1JF1IlKAA
