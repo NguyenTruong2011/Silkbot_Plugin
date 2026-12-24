@@ -1,7 +1,7 @@
 # Name: TrQuickAction
 # Description: Buttons for quick actions in the game (X2HH, horse, return / reverse scroll, pets, Devil's Spirit), also while clientless.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # S69 (2026-12-12, user): players that run clientless cannot click in the game, and a script only for "x2hh,on" or a
 # dismount takes too long. Every button calls what Silkbot already does (X2hh, Player.SummonVehicle, Cos.Dismount /
@@ -20,7 +20,7 @@ import threading
 import time
 
 name = 'TrQuickAction'
-version = 1.0
+version = 1.2
 
 # --------------------------------------------------------------------------------------------------------------------
 # Silkbot's core (pythonnet), as the phBot layer reaches it
@@ -115,6 +115,13 @@ _TEXT = {
     'off': ('Tắt X2HH', 'X2HH off'),
     'x2_on': ('Đang BẬT', 'ON'),
     'x2_off': ('Đang TẮT', 'OFF'),
+    'x2_left': ('%s · còn %s', '%s · %s left'),
+    'x2_days': ('%d ngày %d giờ', '%d d %d h'),
+    'x2_hours': ('%d giờ %d phút', '%d h %d min'),
+    'x2_minutes': ('%d phút', '%d min'),
+    'x2_exp': ('%s · EXP %d phút (hôm qua %d + hôm nay %d) · lúc %s', '%s · EXP %d min (yesterday %d + today %d) · at %s'),
+    'x2_exp_guess': ('%s · EXP ~%d phút (hôm qua %d + hôm nay %d) · tạm tính từ %s', '%s · EXP ~%d min (yesterday %d + today %d) · estimated since %s'),
+    'x2_expired': ('%s · hết hạn', '%s · expired'),
     'x2_unknown': ('Chưa biết (nhân vật không có X2HH?)', 'Not known (no X2HH on this character?)'),
     'horse': ('Ngựa:', 'Horse:'),
     'mount': ('Lên ngựa', 'Mount horse'),
@@ -290,6 +297,48 @@ def _x2_state():
         return None if v is None else bool(v)
     except Exception:
         return None
+
+
+# S69 (2026-12-24, a player: "Thêm thời gian x2HH còn bao nhiêu phút"): the time left the server gave with the last
+# X2HH status (0x3206), counted down by the bot (X2hh.S69_SecondsLeft, the same number as the Manager's X2HH column).
+# -1 = no status in this login: nothing is shown.
+def _x2_left():
+    try:
+        return int(_call(_X2, 'S69_SecondsLeft'))
+    except Exception:
+        return -1
+
+
+# S69 (2026-12-24, user): the EXP time of X2HH ("bàn tay vàng bạc"), as the server last sent it (login, teleport, X2HH on /
+# off); the game counts it down while fighting, the bot does not guess. Old Silkbot without X2hh.S69_ExpTime: service time.
+def _x2_exp():
+    try:
+        # S69 (2026-12-24): a 4th part "1" = counted down by the bot while fighting since the server's last packet
+        parts = str(_call(_X2, 'S69_ExpTime') or '').split('|')
+        if len(parts) >= 3:
+            return int(parts[0]) // 60, int(parts[1]) // 60, parts[2], len(parts) > 3 and parts[3] == '1'
+    except Exception:
+        pass
+    return None
+
+
+def _x2_text(word, seconds):
+    exp = _x2_exp()
+    if exp is not None:
+        today, yesterday, at, guessed = exp
+        return T('x2_exp_guess' if guessed else 'x2_exp', word, today + yesterday, yesterday, today, at)
+    if seconds < 0:
+        return word
+    if seconds == 0:
+        return T('x2_expired', word)
+    minutes = seconds // 60
+    if minutes >= 24 * 60:
+        left = T('x2_days', minutes // (24 * 60), minutes % (24 * 60) // 60)
+    elif minutes >= 60:
+        left = T('x2_hours', minutes // 60, minutes % 60)
+    else:
+        left = T('x2_minutes', max(1, minutes))
+    return T('x2_left', word, left)
 
 
 def _x2(on):
@@ -664,7 +713,7 @@ def event_loop():
 
     x2 = _x2_state()
     x2_gap = now - _last_kind.get('x2hh', 0.0) >= X2HH_S
-    _text(lblX2State, T('x2_unknown') if x2 is None else (T('x2_on') if x2 else T('x2_off')))
+    _text(lblX2State, T('x2_unknown') if x2 is None else _x2_text(T('x2_on') if x2 else T('x2_off'), _x2_left()))
     _enable(btnX2On, ok('x2on', x2 is False and x2_gap))
     _enable(btnX2Off, ok('x2off', x2 is True and x2_gap))
 
@@ -707,4 +756,4 @@ def event_loop():
 
 
 log('Plugin: ' + name + ' v' + str(version) + ' successfully loaded')
-# silkbot-seal: k1 Jh6ZjqgEojA74J4Mhc1ojArKdSpqVAFG-chdWiWZjTjNT94Ru2hG9KaM8SvHSXCKwhYJ95h6XGkZcwC6Y5wM4g
+# silkbot-seal: k1 quxO9sV-iFBMGbsZ4mbKHhzHw7ZhHO-4pH2OTHA8NSn2omhPVVttmHuHvXxJc3-fyZ3T7csB1YCapxU5IngTsQ
