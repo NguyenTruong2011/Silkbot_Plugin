@@ -1,10 +1,12 @@
 # Name: TrExchangeManager
 # Description: Automatically accepts exchange requests from trusted nearby players or optionally from all nearby guild members.
 # Author: Silkbot
-# Version: 1.1
+# Version: 1.4
 #
 # Silkbot edition of the phBot plugin 'FExchangeManager' (FExchangeManager.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.4 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# A list copied to another character reaches its running Silkbot by itself.
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrExchangeManager'
@@ -129,9 +131,7 @@ btn_add_inventory = QtBind.createButton(
     gui, 'add_inventory_item_clicked', 'Thêm', OFFSCREEN_X, 114)
 player_list = QtBind.createList(gui, 12, 116, 385, 115)
 item_filter_list = QtBind.createList(gui, OFFSCREEN_X, 145, 385, 86)
-btn_save = QtBind.createButton(gui, 'save_clicked', 'Lưu cài đặt', 12, 242)
-btn_reload = QtBind.createButton(gui, 'reload_clicked', 'Tải lại', 112, 242)
-btn_list_mode = QtBind.createButton(gui, 'list_mode_clicked', 'Đồ tự đưa', 195, 242)
+btn_list_mode = QtBind.createButton(gui, 'list_mode_clicked', 'Đồ tự đưa', 12, 242)
 btn_copy_mode = QtBind.createButton(
     gui, 'copy_mode_clicked', 'Chép sang NV khác', OFFSCREEN_X, 242)
 copy_target_combo = QtBind.createCombobox(gui, OFFSCREEN_X, 87, 285, 22)
@@ -242,8 +242,7 @@ def refresh_list_mode():
         QtBind.move(gui, btn_add_inventory, OFFSCREEN_X, 114)
         QtBind.move(gui, btn_add, 228, 85)
         QtBind.move(gui, btn_remove, 320, 85)
-        QtBind.move(gui, btn_reload, 112, 242)
-        QtBind.move(gui, btn_list_mode, 195, 242)
+        QtBind.move(gui, btn_list_mode, 12, 242)
         QtBind.move(gui, player_list, 12, 116)
         QtBind.move(gui, item_filter_list, OFFSCREEN_X, 145)
         QtBind.move(gui, btn_copy_mode, OFFSCREEN_X, 242)
@@ -269,12 +268,11 @@ def refresh_list_mode():
         QtBind.move(gui, btn_refresh_inventory, 240, 114)
         QtBind.move(gui, btn_add_inventory, 323, 114)
         QtBind.move(gui, btn_add, 265, 85)
-        QtBind.move(gui, btn_reload, OFFSCREEN_X, 242)
-        QtBind.move(gui, btn_list_mode, 112, 242)
-        QtBind.move(gui, btn_remove, 195, 242)
+        QtBind.move(gui, btn_list_mode, 12, 242)
+        QtBind.move(gui, btn_remove, 95, 242)
         QtBind.move(gui, player_list, OFFSCREEN_X, 116)
         QtBind.move(gui, item_filter_list, 12, 145)
-        QtBind.move(gui, btn_copy_mode, 278, 242)
+        QtBind.move(gui, btn_copy_mode, 178, 242)
         QtBind.move(gui, copy_target_combo, OFFSCREEN_X, 87)
         QtBind.move(gui, btn_copy_confirm, OFFSCREEN_X, 85)
         refresh_inventory_items()
@@ -297,7 +295,6 @@ def refresh_list_mode():
         QtBind.move(gui, btn_add_inventory, OFFSCREEN_X, 114)
         QtBind.move(gui, btn_add, OFFSCREEN_X, 85)
         QtBind.move(gui, btn_remove, OFFSCREEN_X, 85)
-        QtBind.move(gui, btn_reload, OFFSCREEN_X, 242)
         QtBind.move(gui, player_list, OFFSCREEN_X, 116)
         QtBind.move(gui, item_filter_list, OFFSCREEN_X, 145)
         QtBind.move(gui, copy_target_combo, 12, 87)
@@ -320,82 +317,36 @@ def get_config_path():
     return os.path.join(folder, filename)
 
 
-def save_settings():
-    path = get_config_path()
-    if not path:
-        set_status('Vào game rồi mới lưu được', COLOR_WARNING)
-        return False
-    try:
-        folder = os.path.dirname(path)
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        with open(path, 'w') as config_file:
-            json.dump({
-                'allowed_players': allowed_players,
-                'item_filters': item_filters,
-                'accept_guild_members': QtBind.isChecked(
-                    gui, accept_guild_checkbox),
-                'reject_unauthorized': QtBind.isChecked(
-                    gui, reject_unauthorized_checkbox),
-                'auto_approve_reply': QtBind.isChecked(
-                    gui, auto_approve_checkbox)
-            }, config_file, indent=4, sort_keys=True)
-        set_status('Đã lưu cài đặt', COLOR_SUCCESS)
-        log('[%s] Settings saved.' % pName)
-        return True
-    except (OSError, IOError, ValueError, TypeError) as error:
-        set_status('Không lưu được cài đặt', COLOR_ERROR)
-        log('[%s] Settings save error: %s' % (pName, error))
-        return False
+def read_settings():
+    return {
+        'allowed_players': allowed_players,
+        'item_filters': item_filters,
+        'accept_guild_members': QtBind.isChecked(gui, accept_guild_checkbox),
+        'reject_unauthorized': QtBind.isChecked(gui, reject_unauthorized_checkbox),
+        'auto_approve_reply': QtBind.isChecked(gui, auto_approve_checkbox)
+    }
 
 
-def load_settings():
-    del allowed_players[:]
-    del item_filters[:]
-    QtBind.setChecked(gui, accept_guild_checkbox, False)
-    QtBind.setChecked(gui, reject_unauthorized_checkbox, False)
-    QtBind.setChecked(gui, auto_approve_checkbox, False)
-    path = get_config_path()
-    if path and os.path.isfile(path):
-        try:
-            with open(path, 'r') as config_file:
-                data = json.load(config_file)
-            values = data.get('allowed_players', [])
-            if not isinstance(values, list):
-                raise ValueError('allowed_players must be a list')
-            seen = set()
-            for value in values:
-                name = normalize_name(value)
-                key = name.lower()
-                if name and key not in seen:
-                    allowed_players.append(name)
-                    seen.add(key)
-            saved_filters = data.get('item_filters', [])
-            if not isinstance(saved_filters, list):
-                raise ValueError('item_filters must be a list')
-            seen_filters = set()
-            for value in saved_filters:
-                item_name = normalize_name(value)
-                key = item_name.lower()
-                if item_name and key not in seen_filters:
-                    item_filters.append(item_name)
-                    seen_filters.add(key)
-            QtBind.setChecked(
-                gui, accept_guild_checkbox,
-                bool(data.get('accept_guild_members', False)))
-            QtBind.setChecked(
-                gui, reject_unauthorized_checkbox,
-                bool(data.get('reject_unauthorized', False)))
-            QtBind.setChecked(
-                gui, auto_approve_checkbox,
-                bool(data.get('auto_approve_reply', False)))
-            set_status('Đã tải cài đặt', COLOR_SUCCESS)
-        except (OSError, IOError, ValueError, TypeError) as error:
-            set_status('Không tải được cài đặt', COLOR_ERROR)
-            log('[%s] Settings load error: %s' % (pName, error))
+def unique_names(values):
+    names = []
+    for value in values if isinstance(values, list) else []:
+        name = normalize_name(value)
+        if name and name.lower() not in [known.lower() for known in names]:
+            names.append(name)
+    return names
+
+
+def show_settings(data):
+    allowed_players[:] = unique_names(data.get('allowed_players'))
+    item_filters[:] = unique_names(data.get('item_filters'))
+    QtBind.setChecked(gui, accept_guild_checkbox, bool(data.get('accept_guild_members', False)))
+    QtBind.setChecked(gui, reject_unauthorized_checkbox, bool(data.get('reject_unauthorized', False)))
+    QtBind.setChecked(gui, auto_approve_checkbox, bool(data.get('auto_approve_reply', False)))
+    refresh_list_mode()
+    if data:
+        set_status('Đã tải cài đặt', COLOR_SUCCESS)
     else:
         set_status('Nhân vật chưa có cài đặt', COLOR_MUTED)
-    refresh_list_mode()
 
 
 def party_name_from_uid(player_uid):
@@ -480,10 +431,6 @@ def remove_player_clicked():
     name = values.pop(index)
     refresh_player_list()
     set_status('Đã xóa %s' % name, COLOR_SUCCESS)
-
-
-def save_clicked():
-    save_settings()
 
 
 def list_mode_clicked():
@@ -610,10 +557,6 @@ def auto_approve_changed(checked):
         set_status('Sẽ tự Xác nhận và Đồng ý với người tin cậy', COLOR_SUCCESS)
     else:
         set_status('Xác nhận / Đồng ý: bạn tự bấm', COLOR_MUTED)
-
-
-def reload_clicked():
-    load_settings()
 
 
 def discord_clicked():
@@ -823,6 +766,7 @@ def handle_chat(t, player, msg):
 def event_loop():
     global command_expires_at, awaiting_inventory_slot
     global action_deadline, next_action_at, local_confirm_sent
+    autosave.tick()
     now = time.time()
     if command_expires_at and now >= command_expires_at and not automatic_transfer:
         expired_sender = command_sender
@@ -897,8 +841,11 @@ def handle_unauthorized_request(log_message):
     return True
 
 
+def joined_game():
+    autosave.enter()
+
+
 def teleported():
-    load_settings()
     reset_exchange_state('Sẵn sàng nhận trao đổi')
 
 
@@ -1035,12 +982,144 @@ def handle_joymax(opcode, data):
     return True
 
 
-if get_config_path():
-    load_settings()
-
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, read_settings, show_settings)
+
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 6u-yhU0ZtbY3dwxNHkAkKHQEf8fwLrXDIkkHtE6a8fjIoyrLU31PRZkn7iG327wTj_Ssc67eFD-qC1JF1IlKAA
+# silkbot-seal: k1 JjC889U81uLdR8sNrbgvF_K9rXt_p6N_V8ygauUgq1344ZXGFwPuZYUCCCdLg7-AjWVaeFedmgqXJ0Fw6qPcsg

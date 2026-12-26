@@ -1,10 +1,12 @@
 # Name: TrJupiter
 # Description: Jupiter Temple unique hunter.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'xJupiter' (xJupiter.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# The tick "Auto-use scrolls" is kept too.
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrJupiter'
@@ -242,10 +244,7 @@ _style(btn_search, _CSS_GREEN)
 _style(btn_stop, _CSS_RED)
 
 btn_update = QtBind.createButton(gui, "btn_update_clicked", "🔄 Update", 10, 80)
-btn_save = QtBind.createButton(gui, "btn_save_clicked", "💾 Save", 110, 80)
-btn_load = QtBind.createButton(gui, "btn_load_clicked", "📂 Load", 195, 80)
-for _b in (btn_update, btn_save, btn_load):
-    _style(_b, _CSS_SLATE)
+_style(btn_update, _CSS_SLATE)
 
 # Auto-use scrolls is a toggle (a control), so it lives with the other controls;
 # its "Used" counter lives with the stats on the right.
@@ -1228,46 +1227,23 @@ def cbx_autoscroll_clicked(checked):
     _log("Auto-use scrolls %s." % ("enabled" if checked else "disabled"))
 
 # ========================= Save / Load ========================= #
-def _cfg_path():
-    cd = get_character_data() or {}
-    server = cd.get("server", "server")
-    char = cd.get("name", "char")
-    base = os.path.join(get_config_dir(), "xJupiter")
-    try: os.makedirs(base, exist_ok=True)
-    except: pass
-    return os.path.join(base, "%s_%s_v3.json" % (server, char))
+def _read_settings():
+    return {
+        "attack_range": QtBind.text(gui, tbx_attack_range),
+        "after_kill_wait": QtBind.text(gui, tbx_after_kill_wait),
+        "no_unique_wait": QtBind.text(gui, tbx_no_unique_wait),
+        "autoscroll": bool(QtBind.isChecked(gui, cbx_autoscroll)),
+        "enabled": {t["name"]: bool(QtBind.isChecked(gui, target_widgets[t["name"]]["cb"])) for t in TARGETS},
+    }
 
-def btn_save_clicked():
-    try:
-        data = {
-            "attack_range": QtBind.text(gui, tbx_attack_range),
-            "after_kill_wait": QtBind.text(gui, tbx_after_kill_wait),
-            "no_unique_wait": QtBind.text(gui, tbx_no_unique_wait),
-            "enabled": {t["name"]: bool(QtBind.isChecked(gui, target_widgets[t["name"]]["cb"])) for t in TARGETS},
-        }
-        with open(_cfg_path(), "w") as f:
-            json.dump(data, f, indent=2)
-        _log("Settings saved.")
-    except Exception as e:
-        _log("Save failed.")
-
-def btn_load_clicked():
-    try:
-        path = _cfg_path()
-        if not os.path.exists(path):
-            return
-        with open(path, "r") as f:
-            data = json.load(f) or {}
-        QtBind.setText(gui, tbx_attack_range, str(data.get("attack_range", "45")))
-        QtBind.setText(gui, tbx_after_kill_wait, str(data.get("after_kill_wait", "15")))
-        QtBind.setText(gui, tbx_no_unique_wait, str(data.get("no_unique_wait", "2")))
-        en = data.get("enabled", {})
-        for t in TARGETS:
-            if t["name"] in en:
-                QtBind.setChecked(gui, target_widgets[t["name"]]["cb"], bool(en[t["name"]]))
-        _log("Settings loaded.")
-    except Exception as e:
-        _log("Load failed.")
+def _show_settings(data):
+    QtBind.setText(gui, tbx_attack_range, str(data.get("attack_range", "45")))
+    QtBind.setText(gui, tbx_after_kill_wait, str(data.get("after_kill_wait", "15")))
+    QtBind.setText(gui, tbx_no_unique_wait, str(data.get("no_unique_wait", "2")))
+    QtBind.setChecked(gui, cbx_autoscroll, bool(data.get("autoscroll", True)))
+    en = data.get("enabled") or {}
+    for t in TARGETS:
+        QtBind.setChecked(gui, target_widgets[t["name"]]["cb"], bool(en.get(t["name"], True)))
 
 # ========================= Spawn / Death reader ========================= #
 UNIQUE_OBJ_CACHE = {}
@@ -1345,7 +1321,11 @@ def plugin_load():
     _start_timer()
     _log("Plugin loaded. Death monitor is active even while OFF.")
 
+def event_loop():
+    autosave.tick()
+
 def joined_game():
+    autosave.enter()
     _set_power_label()
     _refresh_ui()
 
@@ -1357,7 +1337,143 @@ def plugin_unload():
         pass
     _log("Plugin unloaded.")
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave("xJupiter", _read_settings, _show_settings,
+                           old=lambda server, name: os.path.join(get_config_dir(), "xJupiter", "%s_%s_v3.json" % (server, name)))
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 JryPx1Z0YvoZVEUY_5K968A7MWVSmHsP2dtSTAgqS-QSbhX0S9QTYiL3VweOnj5gFNSwikc6wdWXzCXTzYJlmg
+# silkbot-seal: k1 3xrpmelaIckArrMNI_kPFCdIlyV9ss_xUiyCip3J3wHgVDyDZcVL-gA8zsBjfdO2hXJFyCYAjQpf-3n9XVZHyg

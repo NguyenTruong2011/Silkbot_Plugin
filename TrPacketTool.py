@@ -1,10 +1,13 @@
 # Name: TrPacketTool
 # Description: Packet inspector / injector. Send raw client or server packets, with a filter list to log only the opcodes you care about.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'xPackeTool' (xPacketTool.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change; one file for every character, the other running
+# Silkbots follow.
+# 1.2 (S69, 2026-12-26): the page laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrPacketTool'
@@ -16,125 +19,68 @@ import os
 import webbrowser
 
 pName = 'xPackeTool'
-pVersion = '1.0'
+pVersion = '1.2'
 pAuthor = 'Silkbot'
 pUrl = 'https://raw.githubusercontent.com/Vette1123/phbot-plugins/main/xPacketTool.py'
 # GitHub: https://github.com/Vette1123
 
 GITHUB_URL = 'https://github.com/NguyenTruong2011/Silkbot_Stable'
-GITHUB_BTN_STYLE = (
-	'QPushButton{background:#ffd54a;color:#222;font-weight:bold;'
-	'border:1px solid #8b6b00;border-radius:6px;padding:2px 10px;}'
-	'QPushButton:hover{background:#ffe27a;}'
-)
-
 def btn_github_clicked():
 	try:
 		webbrowser.open(GITHUB_URL)
 	except Exception:
 		pass
 
-def _try_style_github(btn):
-	for fn_name in ('setStyleSheet', 'setStylesheet', 'setStyle'):
-		fn = getattr(QtBind, fn_name, None)
-		if callable(fn):
-			try:
-				fn(gui, btn, GITHUB_BTN_STYLE)
-				return
-			except Exception:
-				pass
-
 # ______________________________ Initializing ______________________________ #
 
 # Graphic user interface
 gui = QtBind.init(__name__,pName)
-lblInject = QtBind.createLabel(gui,'Inject Packets to Client/Server through bot, or analyze the packets you need.',6,10)
+lblInject = QtBind.createLabel(gui,'Send a packet through the bot, or show the packets in the log.',10,10)
+btnGithub = QtBind.createButton(gui,'btn_github_clicked','Silkbot',690,8)
 
 # Injection
-_x=6
-_y=50
-lblOpcode = QtBind.createLabel(gui,'Opcode:',_x,_y)
-txtOpcode = QtBind.createLineEdit(gui,"",_x+45,_y-3,32,20)
-lblData = QtBind.createLabel(gui,'Data:',_x+45+32+6,_y)
-txtData = QtBind.createLineEdit(gui,"",_x+45+32+6+32,_y-3,385,20)
-cbxEncrypted = QtBind.createCheckBox(gui, 'cbxEnc_clicked','Encrypted',_x+432,_y-20)
-_y+=25
-btnInjectClient = QtBind.createButton(gui,'btnInjectClient_clicked',"  Inject To Client  ",_x+308,_y)
-btnInjectServer = QtBind.createButton(gui,'btnInjectServer_clicked',"  Inject To Server  ",_x+404,_y)
-_y+=55
-btnGithub = QtBind.createButton(gui,'btn_github_clicked','  ⭐  Silkbot  ⭐  ',6,_y)
-_try_style_github(btnGithub)
+lblOpcode = QtBind.createLabel(gui,'Opcode:',10,45)
+txtOpcode = QtBind.createLineEdit(gui,"",70,43,64,22)
+cbxEncrypted = QtBind.createCheckBox(gui, 'cbxEnc_clicked','Encrypted',160,43)
+lblData = QtBind.createLabel(gui,'Data:',10,75)
+txtData = QtBind.createLineEdit(gui,"",70,73,420,22)
+btnInjectClient = QtBind.createButton(gui,'btnInjectClient_clicked',"Inject to client",70,103)
+btnInjectServer = QtBind.createButton(gui,'btnInjectServer_clicked',"Inject to server",190,103)
+
+QtBind.createLineEdit(gui,"",510,43,1,340) # Separator line
 
 # Filter
-_x=720-176
-_y=12
-QtBind.createLineEdit(gui,"",_x-26,_y,1,265) # Separator line
-
-cbxSro = QtBind.createCheckBox(gui, 'cbxShowClient_checked','Show Client packets [C->S]',_x+10,_y)
+cbxSro = QtBind.createCheckBox(gui, 'cbxShowClient_checked','Show client packets [C->S]',530,43)
 cbxShowClient = False
-_y+=26
-cbxJmx = QtBind.createCheckBox(gui, 'cbxShowServer_checked','Show Server packets [S->C]',_x+10,_y)
+cbxJmx = QtBind.createCheckBox(gui, 'cbxShowServer_checked','Show server packets [S->C]',530,67)
 cbxShowServer = False
 
-_y+=46
-cbxDontShow = QtBind.createCheckBox(gui, 'cbxDontShow_clicked',"Don't show",_x+5,_y)
-cbxOnlyShow = QtBind.createCheckBox(gui, 'cbxOnlyShow_clicked',"Only Show",_x+100,_y)
+lblOpcodes = QtBind.createLabel(gui,"Opcodes in this list:",530,103)
+cbxDontShow = QtBind.createCheckBox(gui, 'cbxDontShow_clicked',"Don't show",530,127)
+cbxOnlyShow = QtBind.createCheckBox(gui, 'cbxOnlyShow_clicked',"Only show",640,127)
 QtBind.setChecked(gui,cbxDontShow,True) # using two checkbox like radiobutton
 cbxDontShow_checked = True
-_y+=28
-lblOpcodes = QtBind.createLabel(gui,"The following list of opcodes ( Filter )",_x,_y)
-_y+=22
-tbxOpcodes = QtBind.createLineEdit(gui,"",_x,_y,100,20)
-btnAddOpcode = QtBind.createButton(gui,'btnAddOpcode_clicked',"      Add      ",_x+100+2,_y-2)
-_y+=26
-lstOpcodes = QtBind.createList(gui,_x,_y,176,120)
+tbxOpcodes = QtBind.createLineEdit(gui,"",530,157,100,22)
+btnAddOpcode = QtBind.createButton(gui,'btnAddOpcode_clicked',"Add",640,155)
+lstOpcodes = QtBind.createList(gui,530,187,230,160)
 lstOpcodesData = []
-btnRemOpcode = QtBind.createButton(gui,'btnRemOpcode_clicked',"     Remove     ",_x+88-32,_y-1+120)
+btnRemOpcode = QtBind.createButton(gui,'btnRemOpcode_clicked',"Remove",530,355)
 
 # ______________________________ Methods ______________________________ #
 
-# Return plugin configs path (JSON)
-def getConfig():
-	return get_config_dir()+pName+".json"
+# The settings: the filter
+def readSettings():
+	return {'DontShow': cbxDontShow_checked, 'FilteredOpcodes': lstOpcodesData}
 
-# Load default configs
-def loadDefaultConfig():
-	# Clear data
-	global lstOpcodesData
-	lstOpcodesData = []
-
+def showSettings(data):
+	global lstOpcodesData, cbxDontShow_checked
+	lstOpcodesData = list(data.get("FilteredOpcodes") or [])
 	QtBind.clear(gui,lstOpcodes)
-
-# Load the list of opcodes with the config file
-def loadConfigs():
-	loadDefaultConfig()
-	if os.path.exists(getConfig()):
-		data = {}
-		with open(getConfig(),"r") as f:
-			data = json.load(f)
-		# load the opcodes list
-		if "FilteredOpcodes" in data:
-			global lstOpcodesData
-			lstOpcodesData = data["FilteredOpcodes"]
-			for opcode in lstOpcodesData:
-				QtBind.append(gui,lstOpcodes,'0x{:02X}'.format(opcode))
-		# config radiobutton if is saved
-		if "DontShow" in data:
-			global cbxDontShow_checked
-			cbxDontShow_checked = data["DontShow"]
-			QtBind.setChecked(gui,cbxDontShow,data["DontShow"])
-			QtBind.setChecked(gui,cbxOnlyShow,not data["DontShow"])
-		
-# Save all config
-def saveConfigs():
-	# Save all data
-	data = {}
-	data['DontShow'] = cbxDontShow_checked
-	data['FilteredOpcodes'] = lstOpcodesData
-
-	# Overrides
-	with open(getConfig(),"w") as f:
-		f.write(json.dumps(data, indent=4, sort_keys=True))
+	for opcode in lstOpcodesData:
+		QtBind.append(gui,lstOpcodes,'0x{:02X}'.format(opcode))
+	cbxDontShow_checked = bool(data.get("DontShow", True))
+	QtBind.setChecked(gui,cbxDontShow,cbxDontShow_checked)
+	QtBind.setChecked(gui,cbxOnlyShow,not cbxDontShow_checked)
 
 # Checkbox "Show Client Packets" checked
 def cbxShowClient_checked(checked):
@@ -192,7 +138,6 @@ def cbxOnlyShow_clicked(checked):
 def	cbxDontShow_editConfig(checked):
 	global cbxDontShow_checked
 	cbxDontShow_checked = checked
-	saveConfigs()
 	
 # Button "Add" clicked
 def btnAddOpcode_clicked():
@@ -212,8 +157,6 @@ def btnAddOpcode_clicked():
 		lstOpcodesData.append(opcode)
 		strOpcode = '0x{:02X}'.format(opcode)
 		QtBind.append(gui,lstOpcodes,strOpcode)
-		saveConfigs()
-		# saved successfully
 		QtBind.setText(gui, tbxOpcodes,"")
 		log("Plugin: Added opcode ["+strOpcode+"]")
 
@@ -224,8 +167,6 @@ def btnRemOpcode_clicked():
 		strOpcode = '0x{:02X}'.format(lstOpcodesData[selectedIndex])
 		del lstOpcodesData[selectedIndex]
 		QtBind.removeAt(gui,lstOpcodes,selectedIndex)
-		# saved successfully
-		saveConfigs()
 		log("Plugin: Removed opcode ["+strOpcode+"]")
 
 # return True if can log/show the packet
@@ -267,6 +208,10 @@ def inject(args):
 	inject_joymax(opcode,data,encrypted)
 	return 0
 
+# Called every 500ms
+def event_loop():
+	autosave.tick()
+
 # All packets received from Silkroad will be passed to this function
 # Returning True will keep the packet and False will not forward it to the game server
 def handle_silkroad(opcode, data):
@@ -285,9 +230,143 @@ def handle_joymax(opcode, data):
 
 # Plugin loaded
 log('Plugin: '+pName+' v'+pVersion+' succesfully loaded')
-loadConfigs()
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, readSettings, showSettings, shared=True, old=get_config_dir()+pName+'.json')
+
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 grcefKqo2BBL6-JGLB-Jy5Wt-ifXS1-djexXQhYSEYLw6bjLIUK44ClXJGUQRrLppCjup1s3toXjLP01tOw_zg
+# silkbot-seal: k1 dLpIEgXgoGxBCYGqB-Nn1frxv4NXJhTMZPxsOnXFgOBDE0hszigzn2v3zzVwQaItrMGRp-61dUTQ9hduhhK2LQ

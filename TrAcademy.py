@@ -1,7 +1,7 @@
 # Name: TrAcademy
 # Description: Academy characters at the selection screen: pick one under level 40, create new ones, delete them at 40-50
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'xAcademy' (xAcademy.py).
 # The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it. Two lines are changed for
@@ -11,6 +11,7 @@
 # The config is per character ("<character>TrAcademy", Manager started the bot with a character) or per profile
 # ("Profile-<profile>TrAcademy", no character: academy accounts), loaded at the start (2026-11-15).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
+# 1.1 (S69, 2026-12-26): the settings are saved 1 s after the last change (2 s before), like every other plugin.
 
 __silkbot_name__ = 'TrAcademy'
 
@@ -307,7 +308,7 @@ def _auto_save(now):
 		_auto["pending"] = text
 		_auto["since"] = now
 		return
-	if now - _auto["since"] < 2.0:
+	if now - _auto["since"] < 1.0:
 		return
 	name = QtBind.text(gui,tbxProfileName)
 	try:
@@ -1296,4 +1297,4 @@ else:
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 YLkgmYYvH7gD1BxPKLWdCwAzG-rB2W2h0w0lbDSID3M9Uwx6V9GN1m30d8m0SkhHSa6EIHQGS0qGfVjFbKcS_g
+# silkbot-seal: k1 Zypi-hmBoq6kGbwszQ4Qi_nlQCBrwKNRHOhdHJJbRnCpj0BHGzOJAHwrbU5zWCT-KF5WWGC2Z8tUDeGDomZdVA

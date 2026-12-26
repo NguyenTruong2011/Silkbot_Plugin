@@ -1,13 +1,13 @@
 # Name: TrScriptCommands
 # Description: Script commands of phBot's ScriptCommands plugin for Silkbot, and the recorder of CustomNPC commands.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'ScriptCommands' 1.6 (S69, 2026-11-26).
 # - CustomNPC,name is run by Silkbot itself (the bot is not stopped, the walking packets of a recording are left out,
 #   the NPC is found again after a maintenance). This plugin RECORDS the commands: type a name, Start recording,
 #   click the NPC in the game and go through its dialog, Stop recording.
-# - The recordings are kept in <Silkbot>\User\Scripts\CustomNPC.json, the same format as phBot's CustomNPC.json
+# - The recordings are kept in <Silkbot>\User\Config\Scripts\CustomNPC.json, the same format as phBot's CustomNPC.json
 #   (a phBot file can be copied there; phBot reads Silkbot's file too).
 # - The other commands are phBot's, written against Silkbot's phBot layer. Left out (no such function in Silkbot):
 #   GoClientless, OpenphBot, DismountPet, UnsummonPet, ResetWeapons, ChangeBotOption.
@@ -25,11 +25,14 @@ import os
 import struct
 
 name = 'TrScriptCommands'
-version = 1.0
+version = 1.1
 
 # <Silkbot>\Data\Python\Plugins\TrScriptCommands.py -> <Silkbot>
 _base = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..'))
-SCRIPTS = os.path.join(_base, 'User', 'Scripts')
+# All settings are in User\Config in newer Silkbots; an older Silkbot has User\Scripts.
+_user = os.path.join(_base, 'User')
+_config = os.path.join(_user, 'Config')
+SCRIPTS = os.path.join(_config if os.path.isfile(os.path.join(_config, 'layout.txt')) else _user, 'Scripts')
 RECORDINGS = os.path.join(SCRIPTS, 'CustomNPC.json')
 
 StartBotAt = 0
@@ -53,7 +56,7 @@ ShowCommandsBtn = QtBind.createButton(gui, 'button_ShowCmds', ' Saved Cmds ', 20
 DeleteCommandsBtn = QtBind.createButton(gui, 'button_DelCmds', ' Delete Cmd ', 120, 240)
 ShowPacketsBtn = QtBind.createButton(gui, 'button_ShowPackets', ' Show Packets ', 220, 240)
 lblHelp = QtBind.createLabel(gui, 'Script line: CustomNPC,<name>', 330, 50)
-lblFile = QtBind.createLabel(gui, 'File: User\\Scripts\\CustomNPC.json', 330, 70)
+lblFile = QtBind.createLabel(gui, 'File: ' + os.path.relpath(RECORDINGS, _base), 330, 70)
 
 
 def cbxAuto_clicked(checked):
@@ -118,7 +121,7 @@ def NotifyList(args):
 	return 0
 
 
-# PlaySound,ding.wav (a file of User\Scripts, or a full path)
+# PlaySound,ding.wav (a file of User\Config\Scripts, or a full path)
 def PlaySound(args):
 	if len(args) < 2:
 		return 0
@@ -131,7 +134,7 @@ def PlaySound(args):
 	return 0
 
 
-# SetScript,Mobs103.txt (a file of User\Scripts, or a full path): the Training walk script
+# SetScript,Mobs103.txt (a file of User\Config\Scripts, or a full path): the Training walk script
 def SetScript(args):
 	if len(args) < 2:
 		return 0
@@ -425,4 +428,4 @@ log('Plugin: [%s] Version %s Loaded' % (name, version))
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 BMERMe5D-0BeRwX9gfzTgkK4D39coZM0jb31ucWeGGX5juq3GH5W283yNbBAT1ocRFzQWHXPIskKB-YeyG8APw
+# silkbot-seal: k1 qEBNtDWlujjt7kXfGy2So_jJWtZt7BWEII0WfLsbzOTiVzcaJVobCas1XSjiDPNs_BcZ0jZ51O27FQz5bYFT5A

@@ -1,10 +1,12 @@
 # Name: TrShadow
 # Description: Shadow Dungeon helper. Automates the shadow / job dungeon entry, NPC opens, item retrieval, and exit packet flow so the run completes hands-free.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'xShadow' (xShadow.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves, one file per character (before: only the storage queue, one
+# file for all characters). The old shared queue is read while a character has no file of its own.
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrShadow'
@@ -1042,45 +1044,35 @@ def is_storage_stage_enabled():
 		return True
 
 
-def save_storage_queue():
-	try:
-		import json
-		data = {
-			'storage_enabled': is_storage_stage_enabled(),
-			'queue': storage_queue
-		}
-		with open(QUEUE_CONFIG_FILE, 'w') as f:
-			f.write(json.dumps(data, indent=2))
-		logp('Storage settings saved. Enabled=%s Queue=%s' % (str(is_storage_stage_enabled()), ', '.join(storage_queue)))
-	except Exception as e:
-		logp('Storage Queue save failed: %s' % str(e))
+def read_settings():
+	# S69: a number that is empty or half typed keeps the saved one
+	def number(box, key, default):
+		return get_int_text(box, (autosave.saved or {}).get(key, default))
+
+	return {
+		'storage_enabled': QtBind.isChecked(gui, cbEnableStorageStage),
+		'queue': list(storage_queue),
+		'summon_count': number(tbSummonCount, 'summon_count', 5),
+		'no_unique_timeout': number(tbNoUniqueTimeout, 'no_unique_timeout', 20),
+		'auto_restart': QtBind.isChecked(gui, cbAutoRestart),
+		'restart_delay': number(tbRestartDelay, 'restart_delay', 5),
+		'after_enter_delay': number(tbAfterEnterDelay, 'after_enter_delay', 2)
+	}
 
 
-def load_storage_queue():
+def show_settings(data):
 	global storage_queue
-	try:
-		import json
-		with open(QUEUE_CONFIG_FILE, 'r') as f:
-			data = json.loads(f.read())
-
-		if isinstance(data, list):
-			storage_queue = [str(x).strip() for x in data if str(x).strip()]
-			try:
-				QtBind.setChecked(gui, cbEnableStorageStage, True)
-			except:
-				pass
-		elif isinstance(data, dict):
-			storage_queue = [str(x).strip() for x in data.get('queue', []) if str(x).strip()]
-			try:
-				QtBind.setChecked(gui, cbEnableStorageStage, bool(data.get('storage_enabled', True)))
-			except:
-				pass
-	except:
-		storage_queue = []
+	storage_queue = [str(x).strip() for x in data.get('queue', []) if str(x).strip()]
+	refresh_queue_list_ui()
+	QtBind.setChecked(gui, cbEnableStorageStage, bool(data.get('storage_enabled', True)))
+	QtBind.setText(gui, tbSummonCount, str(data.get('summon_count', 5)))
+	QtBind.setText(gui, tbNoUniqueTimeout, str(data.get('no_unique_timeout', 20)))
+	QtBind.setChecked(gui, cbAutoRestart, bool(data.get('auto_restart', True)))
+	QtBind.setText(gui, tbRestartDelay, str(data.get('restart_delay', 5)))
+	QtBind.setText(gui, tbAfterEnterDelay, str(data.get('after_enter_delay', 2)))
 
 
 def cb_enable_storage_stage_changed(checked):
-	save_storage_queue()
 	if checked:
 		logp('Storage Stage enabled.')
 	else:
@@ -1156,7 +1148,6 @@ def btn_add_item_to_queue():
 	if name not in storage_queue:
 		storage_queue.append(name)
 	refresh_queue_list_ui()
-	save_storage_queue()
 	logp('Added to Storage Queue: ' + name)
 
 
@@ -1170,7 +1161,6 @@ def btn_remove_item_from_queue():
 	except:
 		pass
 	refresh_queue_list_ui()
-	save_storage_queue()
 	logp('Removed from Storage Queue: ' + name)
 
 
@@ -1178,7 +1168,6 @@ def btn_clear_queue():
 	global storage_queue
 	storage_queue = []
 	refresh_queue_list_ui()
-	save_storage_queue()
 	logp('Storage Queue cleared.')
 
 
@@ -1296,12 +1285,153 @@ def auto_refresh_inventory_on_load():
 		logp('Inventory refresh on load failed: %s' % str(e))
 
 
-load_storage_queue()
-refresh_queue_list_ui()
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave('TrShadow', read_settings, show_settings, old=QUEUE_CONFIG_FILE)
+
+
+def event_loop():
+	autosave.tick()
+
+
+def joined_game():
+	autosave.enter()
+
+
 logp('Loaded v%s' % pVersion)
 auto_refresh_inventory_on_load()
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 I7S6kpPf3tFj2ZBRQOw3Uiu1hyFwwLXHzAXErv5bOjM7HKjyZoNr8oeKOW6ScGzjcIcSJ8jwOUjN2rvtr-ZpDg
+# silkbot-seal: k1 8-kEWPRGgve-lXg1HXzswhlLxTdoVQg5IuDWe5MhVscpN01X6_VtJypXnTRDAHko4U1rKRRoMOiHL_LEv-UTKw

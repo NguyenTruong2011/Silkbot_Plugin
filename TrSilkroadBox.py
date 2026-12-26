@@ -1,16 +1,234 @@
 # Name: TrSilkroadBox
 # Description: Opens inventory Silkroad Boxes and runs an iSRO-only F10 purchase-and-open loop.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'FSilkroadBox' (FSilkroadBox.py).
 # The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrSilkroadBox'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'BOX OPENING': 'MỞ HỘP',
+    'Inventory page:': 'Trang túi:',
+    'Opening order:': 'Thứ tự mở:',
+    'Opening delay:': 'Giãn cách:',
+    'Refresh Pages': 'Làm mới trang',
+    'Start Opening': 'Bắt đầu mở',
+    'Stop': 'Dừng',
+    'iSRO PURCHASE AND OPEN': 'MUA RỒI MỞ (CHỈ iSRO)',
+    'Quantity / cycle:': 'Số hộp mỗi vòng:',
+    'Cycle limit:': 'Số vòng:',
+    '0 = infinite': '0 = không giới hạn',
+    'Start Loop': 'Bắt đầu mua',
+    'Stop Loop': 'Dừng mua',
+    'Buy Only': 'Chỉ mua',
+    'Open all pages': 'Mở mọi trang',
+    'Open page {}': 'Mở trang {}',
+    'Sequential': 'Lần lượt',
+    'Random': 'Ngẫu nhiên',
+    'Ready': 'Sẵn sàng',
+    'infinite': 'không giới hạn',
+    'Manual: {} / {} | iSRO cycles: {} | purchases: {}': 'Mở tay: {} / {} | Vòng iSRO: {} | Đã mua: {}',
+    'Inventory could not be read': 'Không đọc được túi đồ',
+    'Inventory read error: {}': 'Lỗi đọc túi đồ: {}',
+    'Join the game before scanning': 'Hãy vào game trước',
+    'Inventory scanned: {} page(s), {} box(es).': 'Đã xem túi: {} trang, {} hộp.',
+    'Completed: {} box(es) opened': 'Xong: đã mở {} hộp',
+    'Opening packet error - task stopped': 'Lỗi khi mở hộp, đã dừng',
+    'Opening packet error at slot {}: {}': 'Lỗi khi mở hộp ở ô {}: {}',
+    'Opening box {} of {}': 'Đang mở hộp {} / {}',
+    'Another task is already running': 'Đang có việc khác chạy',
+    'Delay must be between 50 and 60000 ms': 'Giãn cách phải từ 50 tới 60000 ms',
+    'No Silkroad Boxes found in selected scope': 'Không thấy Silkroad Box nào trong phần đã chọn',
+    'Starting box opening...': 'Bắt đầu mở hộp...',
+    'Started manual opening of {} box(es).': 'Bắt đầu mở {} hộp.',
+    'Inventory unavailable - purchase loop stopped': 'Không đọc được túi đồ, đã dừng mua',
+    'Purchase packet error - loop stopped': 'Lỗi khi gửi lệnh mua, đã dừng mua',
+    'Purchase packet error: {}': 'Lỗi khi gửi lệnh mua: {}',
+    'iSRO F10 request {}/{} sent; waiting for response': 'Đã gửi lệnh mua {}/{}, chờ server trả lời',
+    'iSRO F10 purchase request sent.': 'Đã gửi lệnh mua.',
+    'F10 response timed out - loop stopped': 'Server không trả lời lệnh mua, đã dừng mua',
+    'No new Silkroad Box found - loop stopped': 'Không thấy hộp mới trong túi, đã dừng mua',
+    'Purchase confirmed; opening {} new box(es)': 'Đã mua xong, đang mở {} hộp mới',
+    'Purchase loop completed': 'Đã mua đủ số vòng',
+    'Purchase loop requires iSRO locale 18': 'Mua hộp chỉ dùng được ở server iSRO',
+    'Boxes must be >= 1; cycle limit must be >= 0': 'Số hộp phải từ 1, số vòng phải từ 0',
+    'Starting iSRO F10 purchase loop...': 'Bắt đầu mua...',
+    'Started iSRO purchase-and-open loop: {} request(s) per cycle, {} cycles.': 'Bắt đầu mua rồi mở: {} hộp mỗi vòng, {} vòng.',
+    'Buy Only requires iSRO locale 18': 'Mua hộp chỉ dùng được ở server iSRO',
+    'Purchase quantity must be at least 1': 'Số hộp mua phải từ 1',
+    'Buying {} iSRO Silkroad Box(es)...': 'Đang mua {} hộp...',
+    'Started iSRO Buy Only for {} purchase request(s).': 'Bắt đầu mua {} hộp (chỉ mua).',
+    'Stopped by user': 'Bạn đã dừng',
+    'Nothing is currently running': 'Không có gì đang chạy',
+    'Stop the active task before refreshing': 'Hãy dừng việc đang chạy rồi mới làm mới',
+    'F10 purchase was rejected - loop stopped': 'Server từ chối lệnh mua, đã dừng mua',
+    'F10 purchase confirmed ({}/{})': 'Đã mua ({}/{})',
+    'F10 response received; checking inventory': 'Server đã trả lời, đang xem túi đồ',
+    'Disconnected - task stopped': 'Mất kết nối, đã dừng',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import random
 import struct
 import threading
@@ -18,7 +236,7 @@ import time
 import webbrowser
 
 pName = 'FSilkroadBox'
-pVersion = '1.0'
+pVersion = '1.1'
 DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
@@ -53,51 +271,43 @@ def fixed_width_text(content, width):
 
 
 gui = QtBind.init(__name__, pName)
-QtBind.createLabel(gui, u'<font color="%s" size="4"><b>\U0001f4e6 %s</b></font>' %
-                   (COLOR_PRIMARY, pName), 12, 6)
-QtBind.createLabel(gui, '<font color="%s">v%s</font>' %
-                   (COLOR_MUTED, pVersion), 190, 12)
-QtBind.createLabel(gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
-                   COLOR_PRIMARY, 565, 11)
-QtBind.createLineEdit(gui, '', 12, 32, 696, 1)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
 
-QtBind.createLabel(gui, '<font color="%s"><b>BOX OPENING</b></font>' %
-                   COLOR_PRIMARY, 12, 52)
-QtBind.createLabel(gui, 'Inventory page:', 12, 79)
-cmb_page = QtBind.createCombobox(gui, 125, 75, 205, 22)
-QtBind.createLabel(gui, 'Opening order:', 12, 109)
-cmb_order = QtBind.createCombobox(gui, 125, 105, 205, 22)
+QtBind.createLabel(gui, '<b>BOX OPENING</b>', 10, 50)
+QtBind.createLabel(gui, 'Inventory page:', 10, 81)
+cmb_page = QtBind.createCombobox(gui, 125, 78, 205, 22)
+QtBind.createLabel(gui, 'Opening order:', 10, 111)
+cmb_order = QtBind.createCombobox(gui, 125, 108, 205, 22)
 QtBind.append(gui, cmb_order, ORDER_SEQUENTIAL)
 QtBind.append(gui, cmb_order, ORDER_RANDOM)
-QtBind.createLabel(gui, 'Opening delay:', 12, 139)
-txt_delay = QtBind.createLineEdit(gui, str(DEFAULT_DELAY_MS), 125, 135, 75, 22)
-QtBind.createLabel(gui, '<font color="%s">ms</font>' % COLOR_MUTED, 205, 139)
-QtBind.createButton(gui, 'refresh_clicked', 'Refresh Pages', 12, 170)
-QtBind.createButton(gui, 'start_clicked', 'Start Opening', 125, 170)
-QtBind.createButton(gui, 'stop_clicked', 'Stop', 245, 170)
+QtBind.createLabel(gui, 'Opening delay:', 10, 141)
+txt_delay = QtBind.createLineEdit(gui, str(DEFAULT_DELAY_MS), 125, 139, 64, 22)
+QtBind.createLabel(gui, 'ms', 195, 141)
+QtBind.createButton(gui, 'refresh_clicked', 'Refresh Pages', 10, 172)
+QtBind.createButton(gui, 'start_clicked', 'Start Opening', 125, 172)
+QtBind.createButton(gui, 'stop_clicked', 'Stop', 225, 172)
 
-QtBind.createLineEdit(gui, '', 355, 52, 1, 153)
-QtBind.createLabel(gui, '<font color="%s"><b>iSRO PURCHASE & OPEN</b></font>' %
-                   COLOR_PRIMARY, 375, 52)
-QtBind.createLabel(gui, 'Quantity / cycle:', 375, 79)
-txt_purchase_count = QtBind.createLineEdit(gui, '1', 505, 75, 70, 22)
-QtBind.createLabel(gui, 'Cycle limit:', 375, 109)
-txt_cycle_limit = QtBind.createLineEdit(gui, '0', 505, 105, 70, 22)
-QtBind.createLabel(gui, '<font color="%s">0 = infinite</font>' % COLOR_MUTED,
-                   580, 109)
-QtBind.createLabel(gui, 'Opening delay:', 375, 139)
-txt_purchase_delay = QtBind.createLineEdit(gui, str(DEFAULT_DELAY_MS), 505, 135, 70, 22)
-QtBind.createLabel(gui, '<font color="%s">ms</font>' % COLOR_MUTED, 580, 139)
-QtBind.createButton(gui, 'purchase_start_clicked', 'Start Loop', 375, 170)
-QtBind.createButton(gui, 'purchase_stop_clicked', 'Stop Loop', 485, 170)
-QtBind.createButton(gui, 'purchase_only_clicked', 'Buy Only', 585, 170)
+QtBind.createLineEdit(gui, '', 365, 50, 1, 150)
+QtBind.createLabel(gui, '<b>iSRO PURCHASE AND OPEN</b>', 390, 50)
+QtBind.createLabel(gui, 'Quantity / cycle:', 390, 81)
+txt_purchase_count = QtBind.createLineEdit(gui, '1', 505, 79, 64, 22)
+QtBind.createLabel(gui, 'Cycle limit:', 390, 111)
+txt_cycle_limit = QtBind.createLineEdit(gui, '0', 505, 109, 64, 22)
+QtBind.createLabel(gui, '0 = infinite', 575, 111)
+QtBind.createLabel(gui, 'Opening delay:', 390, 141)
+txt_purchase_delay = QtBind.createLineEdit(gui, str(DEFAULT_DELAY_MS), 505, 139, 64, 22)
+QtBind.createLabel(gui, 'ms', 575, 141)
+QtBind.createButton(gui, 'purchase_start_clicked', 'Start Loop', 390, 172)
+QtBind.createButton(gui, 'purchase_stop_clicked', 'Stop Loop', 505, 172)
+QtBind.createButton(gui, 'purchase_only_clicked', 'Buy Only', 620, 172)
 
-QtBind.createLineEdit(gui, '', 12, 215, 696, 1)
-lbl_status = QtBind.createLabel(gui, fixed_width_text(
-    '<font color="%s">Ready</font>' % COLOR_MUTED, 696), 12, 226)
+QtBind.createLineEdit(gui, '', 10, 210, 750, 1)
+lbl_status = QtBind.createLabel(gui, fixed_width_text('Ready', 740), 10, 220)
 lbl_progress = QtBind.createLabel(gui, fixed_width_text(
-    'Manual: 0 / 0 | iSRO cycles: 0 | purchases: 0', 696), 12, 248)
-lst_activity = QtBind.createList(gui, 12, 270, 696, 29)
+    'Manual: 0 / 0 | iSRO cycles: 0 | purchases: 0', 740), 10, 246)
+lst_activity = QtBind.createList(gui, 10, 274, 750, 145)
 
 state_lock = threading.RLock()
 timer = None
@@ -125,14 +335,14 @@ def _queue(kind, value):
 
 def _set_status(text, color=COLOR_MUTED):
     QtBind.setText(gui, lbl_status, fixed_width_text(
-        '<font color="%s"><b>%s</b></font>' % (color, str(text)), 696))
+        '<font color="%s"><b>%s</b></font>' % (color, str(text)), 740))
 
 
 def _set_progress():
     limit = 'infinite' if purchase_limit == 0 else str(purchase_limit)
     QtBind.setText(gui, lbl_progress, fixed_width_text(
         'Manual: %s / %s | iSRO cycles: %s / %s | purchases: %s' %
-        (slot_index, len(slots), purchase_cycle, limit, purchase_total), 696))
+        (slot_index, len(slots), purchase_cycle, limit, purchase_total), 740))
 
 
 def _activity(text):
@@ -549,4 +759,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 O-dhToX3ZQybFNoSw4CbHmZBcHSZehflUuFs1EGLqvBVUk2ctNnsjvFbdpGd9rYv1zvbz0gpQ-pQScHU_gkB9g
+# silkbot-seal: k1 bSCmRIg-nwLn88JdQ-ewNV77UDWBoub1pEpKgFPz1dHelZmUz1OSxCI1uJz1YYVsqU6zjZA4032N1x77k0hirA

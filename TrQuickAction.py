@@ -1,7 +1,7 @@
 # Name: TrQuickAction
 # Description: Buttons for quick actions in the game (X2HH, horse, return / reverse scroll, pets, Devil's Spirit), also while clientless.
 # Author: Silkbot
-# Version: 1.2
+# Version: 1.3
 #
 # S69 (2026-12-12, user): players that run clientless cannot click in the game, and a script only for "x2hh,on" or a
 # dismount takes too long. Every button calls what Silkbot already does (X2hh, Player.SummonVehicle, Cos.Dismount /
@@ -10,6 +10,7 @@
 # (the server needs that long to switch), summon / unsummon of a pet 30 s. Over the limit = the buttons are greyed and
 # the plugin's own log says so. The work runs on a thread of its own and never touches the window (the window is only
 # updated by event_loop); a .NET call from a button would hold the window up to 5 s.
+# 1.3 (2026-12-26): the page laid out for Silkbot (the X2HH line is no longer cut).
 
 __silkbot_name__ = 'TrQuickAction'
 
@@ -20,7 +21,7 @@ import threading
 import time
 
 name = 'TrQuickAction'
-version = 1.2
+version = 1.3
 
 # --------------------------------------------------------------------------------------------------------------------
 # Silkbot's core (pythonnet), as the phBot layer reaches it
@@ -538,35 +539,36 @@ def _spirit():
 gui = QtBind.init(__name__, name)
 OFF = -2000  # a widget moved here is hidden (QtBind has no setVisible)
 
-lblX2 = QtBind.createLabel(gui, T('x2hh'), 10, 13)
-btnX2On = QtBind.createButton(gui, 'x2_on_clicked', T('on'), 110, 10)
-btnX2Off = QtBind.createButton(gui, 'x2_off_clicked', T('off'), 230, 10)
-lblX2State = QtBind.createLabel(gui, T('x2_unknown'), 350, 13)
+lblX2 = QtBind.createLabel(gui, T('x2hh'), 10, 14)
+btnX2On = QtBind.createButton(gui, 'x2_on_clicked', T('on'), 100, 10)
+btnX2Off = QtBind.createButton(gui, 'x2_off_clicked', T('off'), 190, 10)
+# a label is sized once: this one takes the longest state line
+lblX2State = QtBind.createLabel(gui, '<table width="480"><tr><td>%s</td></tr></table>' % T('x2_unknown'), 285, 14)
 
-lblHorse = QtBind.createLabel(gui, T('horse'), 10, 48)
-btnMount = QtBind.createButton(gui, 'mount_clicked', T('mount'), 110, 45)
+lblHorse = QtBind.createLabel(gui, T('horse'), 10, 49)
+btnMount = QtBind.createButton(gui, 'mount_clicked', T('mount'), 100, 45)
 btnDismount = QtBind.createButton(gui, 'dismount_clicked', T('dismount'), OFF, 45)
-btnRideFellow = QtBind.createButton(gui, 'ride_fellow_clicked', T('ridefellow'), 230, 45)
+btnRideFellow = QtBind.createButton(gui, 'ride_fellow_clicked', T('ridefellow'), 190, 45)
 
-lblTown = QtBind.createLabel(gui, T('town'), 10, 83)
-btnReturn = QtBind.createButton(gui, 'return_clicked', T('returnscroll'), 110, 80)
+lblTown = QtBind.createLabel(gui, T('town'), 10, 84)
+btnReturn = QtBind.createButton(gui, 'return_clicked', T('returnscroll'), 100, 80)
 
-lblRev = QtBind.createLabel(gui, T('reverse'), 10, 118)
-btnRevReturn = QtBind.createButton(gui, 'rev_return_clicked', T('rev_return'), 110, 115)
-btnRevDeath = QtBind.createButton(gui, 'rev_death_clicked', T('rev_death'), 240, 115)
-cmbMember = QtBind.createCombobox(gui, 350, 117, 150, 22)
-btnRevMember = QtBind.createButton(gui, 'rev_member_clicked', T('rev_member'), 510, 115)
+lblRev = QtBind.createLabel(gui, T('reverse'), 10, 119)
+btnRevReturn = QtBind.createButton(gui, 'rev_return_clicked', T('rev_return'), 100, 115)
+btnRevDeath = QtBind.createButton(gui, 'rev_death_clicked', T('rev_death'), 215, 115)
+cmbMember = QtBind.createCombobox(gui, 320, 116, 160, 22)
+btnRevMember = QtBind.createButton(gui, 'rev_member_clicked', T('rev_member'), 490, 115)
 
-lblPet = QtBind.createLabel(gui, T('pet'), 10, 153)
-btnGrowth = QtBind.createButton(gui, 'growth_clicked', T('growth_off'), 110, 150)
-btnFellow = QtBind.createButton(gui, 'fellow_clicked', T('fellow_off'), 270, 150)
+lblPet = QtBind.createLabel(gui, T('pet'), 10, 154)
+btnGrowth = QtBind.createButton(gui, 'growth_clicked', T('growth_off'), 100, 150)
+btnFellow = QtBind.createButton(gui, 'fellow_clicked', T('fellow_off'), 250, 150)
 
-lblSpirit = QtBind.createLabel(gui, T('spirit'), 10, 188)
-btnSpirit = QtBind.createButton(gui, 'spirit_clicked', T('spirit_cast'), 110, 185)
+lblSpirit = QtBind.createLabel(gui, T('spirit'), 10, 189)
+btnSpirit = QtBind.createButton(gui, 'spirit_clicked', T('spirit_cast'), 100, 185)
 
-lblLog = QtBind.createLabel(gui, T('log'), 10, 228)
+lblLog = QtBind.createLabel(gui, T('log'), 10, 224)
 QtBind.setToolTip(gui, lblLog, T('log_tip'))
-lstLog = QtBind.createList(gui, 10, 248, 750, 115)
+lstLog = QtBind.createList(gui, 10, 248, 750, 170)
 
 _shown = {}     # widget -> (x, y) where it is shown now
 _texts = {}     # widget -> text set last
@@ -720,10 +722,10 @@ def event_loop():
     riding = bool(p.HasActiveVehicle)
     if riding:
         _place(btnMount, OFF, 45)
-        _place(btnDismount, 110, 45)
+        _place(btnDismount, 100, 45)
     else:
         _place(btnDismount, OFF, 45)
-        _place(btnMount, 110, 45)
+        _place(btnMount, 100, 45)
     _enable(btnDismount, ok('dismount'))
     _enable(btnMount, ok('mount', _has_type(p, 3, 3, 3, 2)))
     _enable(btnRideFellow, ok('ridefellow', p.Fellow is not None and not riding))
@@ -756,4 +758,4 @@ def event_loop():
 
 
 log('Plugin: ' + name + ' v' + str(version) + ' successfully loaded')
-# silkbot-seal: k1 quxO9sV-iFBMGbsZ4mbKHhzHw7ZhHO-4pH2OTHA8NSn2omhPVVttmHuHvXxJc3-fyZ3T7csB1YCapxU5IngTsQ
+# silkbot-seal: k1 vCoNlPCL3DYOy3hOJ8aJ1GoodfGLl1h63hrkoDb6iajlf1yjIAm20dxQ3bTXILikrEElDnq1duZ3ZuIJSfHiiQ

@@ -1,10 +1,11 @@
 # Name: TrMagicPop
 # Description: Magic Pop spinner.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'xMagicPop' (xMagicPop.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves, one file per character (before: never saved).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrMagicPop'
@@ -476,6 +477,7 @@ def btn_refresh_inv():
 # ============================================================
 def event_loop():
     global running
+    autosave.tick()
     try:
         if not running:
             return True
@@ -517,6 +519,7 @@ def event_loop():
 
 
 def joined_game():
+    autosave.enter()
     refresh_inventory()
     update_status_panel()
     return True
@@ -530,6 +533,171 @@ def disconnected():
     return True
 
 
+def _saved_text(box, key, kind):
+    # S69: a box that is half typed keeps the saved number
+    text = QtBind.text(gui, box).strip() or '0'
+    try:
+        kind(text)
+        return text
+    except ValueError:
+        return (autosave.saved or {}).get(key, '0')
+
+
+def read_settings():
+    return {
+        'normal_type': QtBind.text(gui, combo_type),
+        'prem_type': QtBind.text(gui, combo_prem),
+        'use_prem': QtBind.isChecked(gui, cbx_use_prem),
+        'delay': _saved_text(txt_delay, 'delay', float),
+        'max_cycles': _saved_text(txt_max_cycles, 'max_cycles', int),
+        'magic_only': QtBind.isChecked(gui, cbx_magic_only),
+    }
+
+
+def show_settings(data):
+    for combo, types, key in ((combo_type, NORMAL_TYPES, 'normal_type'), (combo_prem, PREM_TYPES, 'prem_type')):
+        names = [t[0] for t in types]
+        QtBind.setIndex(gui, combo, names.index(data[key]) if data.get(key) in names else 0)
+    QtBind.setChecked(gui, cbx_use_prem, bool(data.get('use_prem', False)))
+    QtBind.setText(gui, txt_delay, str(data.get('delay', '0')))
+    QtBind.setText(gui, txt_max_cycles, str(data.get('max_cycles', '0')))
+    QtBind.setChecked(gui, cbx_magic_only, bool(data.get('magic_only', True)))
+
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave('TrMagicPop', read_settings, show_settings)
+
 # Boot
 try:
     refresh_inventory()
@@ -541,4 +709,4 @@ logx('Loaded v%s' % pVersion)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 FslSZfN0RwOaT6NQgENVvgL7fH5eiPqb61xXt0BRKKw0ZZ6umP7mDFCBk82JpCJ5r32gEIUJh1XWkeM6EdvBhw
+# silkbot-seal: k1 HBzqgjTJwuAE8OU3l_e3F9r3hm7zQ-RrK_Xb2m2-UobKmU_EqHte6CrzL_Iu93Fk1uEMmEiR3Wuoz1xlEqqXKw

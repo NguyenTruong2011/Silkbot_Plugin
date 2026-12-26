@@ -1,10 +1,13 @@
 # Name: TrNotify
 # Description: Push live status alerts to Telegram and/or Discord: death, bot stopped, attacked, out of HP/MP potions, PMs, global/notice chat, unique sightings,...
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'xNotify' (xNotify.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change; one file for every character, the other running
+# Silkbots follow (no Save button).
+# They are in User\PyPlugins\TrNotify now; the old file beside the plugin is read while there is no new one.
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrNotify'
@@ -50,7 +53,7 @@ def _mask_secret(s):
 
 def _resolve_secret(field_text, stored):
     field_text = (field_text or '').strip()
-    if field_text == _mask_secret(stored):
+    if '•' in field_text:  # still (a part of) the hidden text, never a new token
         return stored
     return field_text
 
@@ -75,7 +78,7 @@ def _try_style_github(btn):
 # ______________________________ Config ______________________________ #
 
 _CFG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'xNotify.json')
-_cfg_lock = threading.Lock()
+
 
 DEFAULT_CONFIG = {
     'telegram_token': '',
@@ -146,12 +149,7 @@ EVENT_LABELS = [
 ]
 
 
-def load_config():
-    try:
-        with open(_CFG_PATH, 'r', encoding='utf-8') as f:
-            data = json.load(f)
-    except Exception:
-        data = {}
+def full_config(data):
     cfg = dict(DEFAULT_CONFIG)
     cfg.update({k: v for k, v in data.items() if k != 'events'})
     cfg['events'] = dict(DEFAULT_CONFIG['events'])
@@ -159,13 +157,7 @@ def load_config():
     return cfg
 
 
-def save_config(cfg):
-    with _cfg_lock:
-        with open(_CFG_PATH, 'w', encoding='utf-8') as f:
-            json.dump(cfg, f, indent=2)
-
-
-config = load_config()
+config = full_config({})
 
 
 def _safe_log(msg):
@@ -722,6 +714,7 @@ def _check_drops():
 
 def event_loop():
     global _prev_hp, _prev_botting, _prev_level
+    autosave.tick()
     try:
         ch = get_character_data() or {}
     except Exception:
@@ -834,9 +827,8 @@ for _i, (_key, _lbl) in enumerate(EVENT_LABELS):
 
 _rows = (len(EVENT_LABELS) + _COLS - 1) // _COLS
 _btn_y = _Y0 + _rows * _ROW_H + 6
-btnSave = QtBind.createButton(gui, 'btnSave_clicked', '  Save  ', 6, _btn_y)
-btnTest = QtBind.createButton(gui, 'btnTest_clicked', '  Send Test  ', 80, _btn_y)
-btnTestUnique = QtBind.createButton(gui, 'btnTestUnique_clicked', '  Test Unique  ', 180, _btn_y)
+btnTest = QtBind.createButton(gui, 'btnTest_clicked', '  Send Test  ', 6, _btn_y)
+btnTestUnique = QtBind.createButton(gui, 'btnTestUnique_clicked', '  Test Unique  ', 106, _btn_y)
 _STATUS_PAD = ' ' * 48
 
 
@@ -849,7 +841,7 @@ btnGithub = QtBind.createButton(gui, 'btn_github_clicked', '  ⭐  Silkbot  ⭐ 
 _try_style_github(btnGithub)
 
 
-def btnSave_clicked():
+def read_settings():
     config['telegram_token'] = _resolve_secret(QtBind.text(gui, txtToken), config['telegram_token'])
     config['telegram_chat_id'] = _resolve_secret(QtBind.text(gui, txtChat), config['telegram_chat_id'])
     config['discord_webhook'] = _resolve_secret(QtBind.text(gui, txtHook), config['discord_webhook'])
@@ -860,12 +852,19 @@ def btnSave_clicked():
     config['rich_cards'] = bool(QtBind.isChecked(gui, chkRich))
     for _key, chk in _event_checks.items():
         config['events'][_key] = bool(QtBind.isChecked(gui, chk))
-    save_config(config)
+    return config
+
+
+def show_settings(data):
+    global config
+    config = full_config(data)
     QtBind.setText(gui, txtToken, _mask_secret(config['telegram_token']))
     QtBind.setText(gui, txtChat, _mask_secret(config['telegram_chat_id']))
     QtBind.setText(gui, txtHook, _mask_secret(config['discord_webhook']))
-    _safe_log('config saved')
-    _set_status('saved')
+    QtBind.setText(gui, txtCd, str(config['cooldown_sec']))
+    QtBind.setChecked(gui, chkRich, bool(config['rich_cards']))
+    for _key, chk in _event_checks.items():
+        QtBind.setChecked(gui, chk, bool(config['events'].get(_key, True)))
 
 
 def btnTest_clicked():
@@ -883,7 +882,142 @@ def btnTestUnique_clicked():
 
 _safe_log('xNotify %s loaded' % pVersion)
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave('TrNotify', read_settings, show_settings, shared=True, old=_CFG_PATH)
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 _A3jP3x7yAOzcJFVnb7ErarxnS-K6zXUGYZ5UrLR8cCh5-RjrPhRgKRahDzJRswORBc36T5Yx22WGc7-fxZKDQ
+# silkbot-seal: k1 S1bit0DFcDEOZ2Nf33w48P5lLCKpMNy_z3ISJ4Bx_NvxvKAHYJnFGZkdufLFyP8BSbtSVFAFIyu5j9-904XprA

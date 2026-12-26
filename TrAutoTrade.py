@@ -1,10 +1,13 @@
 # Name: TrAutoTrade
 # Description: Automates town-specific trade NPC click sequences and paired travel scripts.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FAutoTrade' (FAutoTrade.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# "Update scripts" is what the Save button did besides saving: it writes the "par" lines into the two trade scripts.
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrAutoTrade'
@@ -12,6 +15,322 @@ __silkbot_name__ = 'TrAutoTrade'
 from phBot import *
 
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'Command:': 'Tên lệnh:',
+    'NPC:': 'NPC:',
+    'Load NPC': 'Tìm NPC',
+    'NPC X:': 'NPC X:',
+    'Get Position Npc': 'Lấy vị trí đứng',
+    'Delay': 'Chờ (s)',
+    'Rep': 'Lần',
+    'Open NPC': 'Mở NPC',
+    'Sell Goods': 'Bán hàng',
+    'Yes, sell': 'Đồng ý bán',
+    'Select Goods': 'Chọn hàng',
+    'Trade Pet Slot': 'Ô pet chở hàng',
+    'Scale Button': 'Nút số lượng',
+    'Star Select': 'Chọn số sao',
+    'Confirm': 'Xác nhận',
+    'Add/Update': 'Thêm / Lưu',
+    'Delete': 'Xóa',
+    'Edit': 'Sửa',
+    'Auto Start': 'Bắt đầu',
+    'Stop': 'Dừng',
+    'Saved Commands:': 'Các lệnh đã lưu:',
+    'Notifications': 'Thông báo',
+    'Town': 'Thành',
+    'Command': 'Lệnh',
+    'Script': 'Script',
+    'Refresh Scripts': 'Làm mới script',
+    'Update scripts': 'Cập nhật script',
+    'Limit Trade:': 'Số chuyến tối đa:',
+    'Done:': 'Đã đi:',
+    'Pet:': 'Pet:',
+    'Pet Load': 'Tìm pet',
+    'Script Death:': 'Script khi chết:',
+    'Char Death': 'Khi nhân vật chết',
+    'Pet Death': 'Khi pet chở hàng chết',
+    'Status:': 'Trạng thái:',
+    'Char:': 'Nhân vật:',
+    'Window:': 'Cửa sổ:',
+    'Idle': 'Đang nghỉ',
+    'Ready': 'Sẵn sàng',
+    '{} [{} clicks] NPC:{}': '{} [{} lần bấm] NPC: {}',
+    'Back': 'Quay lại',
+    'Enable Discord': 'Gửi qua Discord',
+    'Webhook URL:': 'Địa chỉ webhook:',
+    'Test Discord': 'Gửi thử Discord',
+    'Enable Telegram': 'Gửi qua Telegram',
+    'Bot Token:': 'Token của bot:',
+    'Chat ID:': 'Chat ID:',
+    'Test Telegram': 'Gửi thử Telegram',
+    'Notify me about': 'Báo cho tôi khi',
+    'Start / Stop': 'Bắt đầu / dừng',
+    'Trip completed / limit': 'Xong chuyến / đủ số chuyến',
+    'Character / transport death': 'Nhân vật / pet chở hàng chết',
+    'Script / pet errors': 'Lỗi script / pet',
+    'Settings are stored per character.': 'Cài đặt được lưu riêng cho từng nhân vật.',
+    'Enter a valid Discord webhook URL.': 'Địa chỉ webhook Discord chưa đúng.',
+    'Discord test queued.': 'Đã gửi thử Discord.',
+    'Enter a valid Telegram token and Chat ID.': 'Token hoặc Chat ID Telegram chưa đúng.',
+    'Telegram test queued.': 'Đã gửi thử Telegram.',
+    'Discord test notification is working.': 'Thông báo Discord hoạt động tốt.',
+    'Telegram test notification is working.': 'Thông báo Telegram hoạt động tốt.',
+    'Transport pet could not be summoned.': 'Không gọi được pet chở hàng.',
+    'Move mouse to Click {}... (3s)': 'Đưa chuột tới chỗ bấm {}... (3 giây)',
+    'Click {}: {},{}': 'Chỗ bấm {}: {},{}',
+    'Click {}: x={} y={}': 'Chỗ bấm {}: x={} y={}',
+    'Reading in-game position...': 'Đang đọc vị trí trong game...',
+    'NPC Stop pos: {},{}': 'Chỗ đứng gần NPC: {},{}',
+    'Not in game!': 'Chưa vào game!',
+    'No pairs configured!': 'Chưa chọn thành / lệnh / script!',
+    'Auto Start!': 'Đã bắt đầu!',
+    'AutoTrade started (pair {}).': 'AutoTrade đã bắt đầu (cặp {}).',
+    'Stopped.': 'Đã dừng.',
+    'AutoTrade stopped.': 'AutoTrade đã dừng.',
+    'Stopped. Party left — disable "Leave Party on Stop" in phBot!': 'Đã dừng. Nhân vật đã rời tổ đội!',
+    'Stopped. {}': 'Đã dừng. {}',
+    'Refreshed!': 'Đã làm mới!',
+    'Pets loaded!': 'Đã tìm pet!',
+    'NPCs loaded!': 'Đã tìm NPC!',
+    'Scripts updated!': 'Đã cập nhật script!',
+    'Enter command!': 'Hãy gõ tên lệnh!',
+    'Saved: {}': 'Đã lưu: {}',
+    'Select a command first!': 'Hãy chọn một lệnh trước!',
+    'Editing: {}': 'Đang sửa: {}',
+    'No game window!': 'Không thấy cửa sổ game!',
+    'Summoning...': 'Đang gọi pet...',
+    'Active': 'Đã gọi pet',
+    'Failed': 'Không gọi được',
+    'Walking near {}...': 'Đang đi tới gần {}...',
+    'Clicking ({})...': 'Đang bấm ({})...',
+    'Done': 'Xong',
+    'Pair {}: {}...': 'Cặp {}: {}...',
+    'Training script was not found: {}': 'Không thấy script: {}',
+    'Bot started: {}': 'Đã Start Bot: {}',
+    'Training script could not be started: {}': 'Không chạy được script: {}',
+    'Trip #{} completed.': 'Xong chuyến {}.',
+    'Trade limit reached: {}/{} trips.': 'Đã đủ số chuyến: {}/{}.',
+    'Done! {} trips completed.': 'Xong! Đã đi {} chuyến.',
+    'Transport died → starting: {}': 'Pet chở hàng chết, chạy: {}',
+    'Waiting for {}...': 'Chờ tới {}...',
+    'Character recovery script started: {}': 'Nhân vật chết, đã chạy script: {}',
+    'Recovery script was not found: {}': 'Không thấy script khi chết: {}',
+    'Starting bot...': 'Đang Start Bot...',
+    'Bot started!': 'Đã Start Bot!',
+    'Trip #{} completed; moving to pair {}.': 'Xong chuyến {}, sang cặp {}.',
+    'Stopped by user.': 'Bạn đã dừng.',
+    'Died — waiting {}s...': 'Đã chết, chờ {} giây...',
+    'Return scroll used → waiting 5s...': 'Đã dùng cuộn về thành, chờ 5 giây...',
+    'Recovery script could not be started: {}': 'Không chạy được script khi chết: {}',
+    'Character died; recovery sequence started.': 'Nhân vật chết, đang xử lý.',
+    'Died — starting death sequence...': 'Đã chết, đang xử lý...',
+    'Transport died; recovery sequence started.': 'Pet chở hàng chết, đang xử lý.',
+    'Transport died → returning to town...': 'Pet chở hàng chết, đang về thành...',
+    'Game window input BLOCKED': 'Đã khóa chuột / phím của cửa sổ game',
+    'Game window input RELEASED': 'Đã mở khóa chuột / phím của cửa sổ game',
+    'block_input error: {}': 'Lỗi khi khóa cửa sổ game: {}',
+    'WARNING: unknown pet type for "{}" — using {}': 'Lưu ý: chưa biết loại pet "{}", dùng {}',
+    'Pet summoned successfully.': 'Đã gọi pet.',
+    'Pet summon failed after all retries!': 'Thử nhiều lần vẫn không gọi được pet!',
+    'AutoTransportPet error: {}': 'Lỗi khi gọi pet: {}',
+    'Pet not found in bag!': 'Không thấy pet trong túi!',
+    'Pet summon error: {}': 'Lỗi khi gọi pet: {}',
+    'pet dismiss error: {}': 'Lỗi khi cất pet: {}',
+    'Settings loaded.': 'Đã nạp cài đặt.',
+    'Discord notification failed ({}).': 'Không gửi được thông báo Discord ({}).',
+    'Telegram notification failed ({}).': 'Không gửi được thông báo Telegram ({}).',
+    'cap error: {}': 'Lỗi khi lấy chỗ bấm: {}',
+    'cap_game_pos error: {}': 'Lỗi khi lấy vị trí: {}',
+    'Auto Start → pair {} (town="{}")': 'Bắt đầu cặp {} (thành "{}")',
+    'stop_bot error: {}': 'Lỗi khi dừng bot: {}',
+    'Auto Stop — everything halted.': 'Đã dừng hết.',
+    'Party left after stop: {}': 'Dừng xong thì rời tổ đội: {}',
+    'Not found: {}': 'Không thấy: {}',
+    'pet check error: {}': 'Lỗi khi xem pet: {}',
+    'walk error: {}': 'Lỗi khi đi: {}',
+    'Pair {}: town="{}" cmd="{}" scr="{}"': 'Cặp {}: thành "{}" lệnh "{}" script "{}"',
+    'Script not found: {}': 'Không thấy script: {}',
+    'Starting script "{}"': 'Chạy script "{}"',
+    'start error: {}': 'Lỗi khi bắt đầu: {}',
+    'Reached {}/{} trips → Auto Stop!': 'Đã đủ {}/{} chuyến, tự dừng!',
+    'Transport died → death script: {}': 'Pet chở hàng chết, chạy script: {}',
+    'Death script started: {}': 'Đã chạy script khi chết: {}',
+    'death script error: {}': 'Lỗi script khi chết: {}',
+    'Timeout waiting for "{}" — starting Pair {} anyway': 'Chờ tới "{}" quá lâu, vẫn chạy cặp {}',
+    'Died → starting death sequence': 'Đã chết, đang xử lý',
+    'Death script not found: {}': 'Không thấy script khi chết: {}',
+    'char death error: {}': 'Lỗi khi xử lý nhân vật chết: {}',
+    'par: no digit found in arguments {}': 'Lệnh par: không có số trong {}',
+    'par {}: invalid pair index': 'Lệnh par {}: không có cặp này',
+    'Trip #{} done → par {}': 'Xong chuyến {}, sang cặp {}',
+    'Script: par {} → waiting for bot stop then town arrival': 'Script gọi cặp {}: chờ bot dừng rồi chờ tới thành',
+    'par {}: waiting for town "{}"...': 'Cặp {}: chờ tới thành "{}"...',
+    'par {}: timeout waiting for "{}" — starting anyway': 'Cặp {}: chờ tới "{}" quá lâu, vẫn chạy',
+    'par {}: arrived at "{}"': 'Cặp {}: đã tới "{}"',
+    'par error: {}': 'Lỗi lệnh par: {}',
+    '{} — Ready.': '{} sẵn sàng.',
+    'Death detected — waiting {}s...': 'Đã chết, chờ {} giây...',
+    'No death script → restarting auto...': 'Không có script khi chết, chạy lại từ đầu...',
+    'Transport died → starting death sequence': 'Pet chở hàng chết, đang xử lý',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 
 import ctypes, ctypes.wintypes
 
@@ -21,7 +340,7 @@ import urllib.request, urllib.parse
 
 
 pName    = 'FAutoTrade'
-pVersion = '1.0'
+pVersion = '1.2'
 DISCORD_URL = ''
 
 
@@ -148,278 +467,136 @@ lbl_status = lbl_char = lbl_window = None
 
 
 
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Command:</b></font>', 8, 7)
-
-tbx_cmd = QtBind.createLineEdit(gui, '', 68, 3, 110, 22)
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>NPC:</b></font>', 185, 7)
-
-tbx_npc = QtBind.createCombobox(gui, 210, 3, 130, 22)
-
-btn_load_npcs = QtBind.createButton(gui, 'btn_load_npcs_cb', 'Load NPC', 345, 3)
-
-
+QtBind.createLabel(gui, 'Command:', 10, 10)
+tbx_cmd = QtBind.createLineEdit(gui, '', 75, 8, 125, 22)
+QtBind.createLabel(gui, 'NPC:', 210, 10)
+tbx_npc = QtBind.createCombobox(gui, 245, 7, 150, 22)
+btn_load_npcs = QtBind.createButton(gui, 'btn_load_npcs_cb', 'Load NPC', 405, 7)
+QtBind.createLabel(gui, '%s v%s' % (__silkbot_name__, pVersion), 520, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
 
 # NPC Stop Position
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>NPC  X:</b></font>', 8, 35)
-
-tbx_npc_x = QtBind.createLineEdit(gui, '0', 70, 30, 50, 22)
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Y:</b></font>', 126, 35)
-
-tbx_npc_y = QtBind.createLineEdit(gui, '0', 136, 30, 50, 22)
-
-btn_cap_npc = QtBind.createButton(gui, 'btn_cap_npc_cb', '🎯Get Position Npc', 192, 30)
-
-
+QtBind.createLabel(gui, 'NPC X:', 10, 38)
+tbx_npc_x = QtBind.createLineEdit(gui, '0', 75, 36, 50, 22)
+QtBind.createLabel(gui, 'Y:', 130, 38)
+tbx_npc_y = QtBind.createLineEdit(gui, '0', 150, 36, 50, 22)
+btn_cap_npc = QtBind.createButton(gui, 'btn_cap_npc_cb', 'Get Position Npc', 210, 35)
 
 # Clicks
-
-QtBind.createLabel(gui, '<font color="#FF0000">#   X      Y     Delay Rep Cap</font>', 8, 60)
-
-
-
-tbx_x1=QtBind.createLineEdit(gui,'0',  20,80,45,18)
-
-tbx_y1=QtBind.createLineEdit(gui,'0',  70,80,45,18)
-
-tbx_d1=QtBind.createLineEdit(gui,'1.0',120,80,35,18)
-
-tbx_r1=QtBind.createLineEdit(gui,'1',  160,80,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>1:</b></font>',8,82)
-
-btn_cap1=QtBind.createButton(gui,'btn_cap1_cb','🦋Cap Oppen Npc',190,77)
-
-
-
-tbx_x2=QtBind.createLineEdit(gui,'0',  20,102,45,18)
-
-tbx_y2=QtBind.createLineEdit(gui,'0',  70,102,45,18)
-
-tbx_d2=QtBind.createLineEdit(gui,'1.0',120,102,35,18)
-
-tbx_r2=QtBind.createLineEdit(gui,'1',  160,102,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>2:</b></font>',8,104)
-
-btn_cap2=QtBind.createButton(gui,'btn_cap2_cb','🦋Cap Sell Gods',190,99)
-
-
-
-tbx_x3=QtBind.createLineEdit(gui,'0',  20,124,45,18)
-
-tbx_y3=QtBind.createLineEdit(gui,'0',  70,124,45,18)
-
-tbx_d3=QtBind.createLineEdit(gui,'1.0',120,124,35,18)
-
-tbx_r3=QtBind.createLineEdit(gui,'1',  160,124,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>3:</b></font>',8,126)
-
-btn_cap3=QtBind.createButton(gui,'btn_cap3_cb','🦋Cap Yes Sell Gods',190,121)
-
-
-
-tbx_x4=QtBind.createLineEdit(gui,'0',  20,146,45,18)
-
-tbx_y4=QtBind.createLineEdit(gui,'0',  70,146,45,18)
-
-tbx_d4=QtBind.createLineEdit(gui,'1.0',120,146,35,18)
-
-tbx_r4=QtBind.createLineEdit(gui,'1',  160,146,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>4:</b></font>',8,148)
-
-btn_cap4=QtBind.createButton(gui,'btn_cap4_cb','🦋Select Goods',190,143)
-
-
-
-tbx_x5=QtBind.createLineEdit(gui,'0',  20,168,45,18)
-
-tbx_y5=QtBind.createLineEdit(gui,'0',  70,168,45,18)
-
-tbx_d5=QtBind.createLineEdit(gui,'1.0',120,168,35,18)
-
-tbx_r5=QtBind.createLineEdit(gui,'1',  160,168,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>5:</b></font>',8,170)
-
-btn_cap5=QtBind.createButton(gui,'btn_cap5_cb','🦋Trade Pet Slot',190,165)
-
-
-
-tbx_x6=QtBind.createLineEdit(gui,'0',  20,190,45,18)
-
-tbx_y6=QtBind.createLineEdit(gui,'0',  70,190,45,18)
-
-tbx_d6=QtBind.createLineEdit(gui,'1.0',120,190,35,18)
-
-tbx_r6=QtBind.createLineEdit(gui,'1',  160,190,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>6:</b></font>',8,192)
-
-btn_cap6=QtBind.createButton(gui,'btn_cap6_cb','🦋Scale Button',190,187)
-
-
-
-tbx_x7=QtBind.createLineEdit(gui,'0',  20,212,45,18)
-
-tbx_y7=QtBind.createLineEdit(gui,'0',  70,212,45,18)
-
-tbx_d7=QtBind.createLineEdit(gui,'1.0',120,212,35,18)
-
-tbx_r7=QtBind.createLineEdit(gui,'1',  160,212,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>7:</b></font>',8,214)
-
-btn_cap7=QtBind.createButton(gui,'btn_cap7_cb','🦋Star Select',190,209)
-
-
-
-tbx_x8=QtBind.createLineEdit(gui,'0',  20,234,45,18)
-
-tbx_y8=QtBind.createLineEdit(gui,'0',  70,234,45,18)
-
-tbx_d8=QtBind.createLineEdit(gui,'1.0',120,234,35,18)
-
-tbx_r8=QtBind.createLineEdit(gui,'1',  160,234,25,18)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>8:</b></font>',8,236)
-
-btn_cap8=QtBind.createButton(gui,'btn_cap8_cb','🦋Confirm',190,231)
-
-
-
-
-
-btn_add  =QtBind.createButton(gui,'btn_add_cb',        '➕Add/Update', 8,   258)
-
-btn_del  =QtBind.createButton(gui,'btn_del_cb',        '🗑️ Delete',    100, 258)
-
-QtBind.createButton(gui,       'btn_edit_cmd_cb',      '✏️ Edit',       185, 258)
-
-btn_auto_start = QtBind.createButton(gui,'btn_auto_start_cb','▶️ Auto Start',270,258)
-
-btn_stop_auto  = QtBind.createButton(gui,'_stop_auto_action','⏹️ Stop', 360,258)
-
-
-
-
-_rx = 360
-
-
+QtBind.createLabel(gui, 'X', 30, 61)
+QtBind.createLabel(gui, 'Y', 85, 61)
+QtBind.createLabel(gui, 'Delay', 140, 61)
+QtBind.createLabel(gui, 'Rep', 190, 61)
+
+QtBind.createLabel(gui, '1:', 10, 86)
+tbx_x1 = QtBind.createLineEdit(gui, '0', 30, 84, 50, 22)
+tbx_y1 = QtBind.createLineEdit(gui, '0', 85, 84, 50, 22)
+tbx_d1 = QtBind.createLineEdit(gui, '1.0', 140, 84, 45, 22)
+tbx_r1 = QtBind.createLineEdit(gui, '1', 190, 84, 35, 22)
+btn_cap1 = QtBind.createButton(gui, 'btn_cap1_cb', 'Open NPC', 235, 83)
+
+QtBind.createLabel(gui, '2:', 10, 111)
+tbx_x2 = QtBind.createLineEdit(gui, '0', 30, 109, 50, 22)
+tbx_y2 = QtBind.createLineEdit(gui, '0', 85, 109, 50, 22)
+tbx_d2 = QtBind.createLineEdit(gui, '1.0', 140, 109, 45, 22)
+tbx_r2 = QtBind.createLineEdit(gui, '1', 190, 109, 35, 22)
+btn_cap2 = QtBind.createButton(gui, 'btn_cap2_cb', 'Sell Goods', 235, 108)
+
+QtBind.createLabel(gui, '3:', 10, 136)
+tbx_x3 = QtBind.createLineEdit(gui, '0', 30, 134, 50, 22)
+tbx_y3 = QtBind.createLineEdit(gui, '0', 85, 134, 50, 22)
+tbx_d3 = QtBind.createLineEdit(gui, '1.0', 140, 134, 45, 22)
+tbx_r3 = QtBind.createLineEdit(gui, '1', 190, 134, 35, 22)
+btn_cap3 = QtBind.createButton(gui, 'btn_cap3_cb', 'Yes, sell', 235, 133)
+
+QtBind.createLabel(gui, '4:', 10, 161)
+tbx_x4 = QtBind.createLineEdit(gui, '0', 30, 159, 50, 22)
+tbx_y4 = QtBind.createLineEdit(gui, '0', 85, 159, 50, 22)
+tbx_d4 = QtBind.createLineEdit(gui, '1.0', 140, 159, 45, 22)
+tbx_r4 = QtBind.createLineEdit(gui, '1', 190, 159, 35, 22)
+btn_cap4 = QtBind.createButton(gui, 'btn_cap4_cb', 'Select Goods', 235, 158)
+
+QtBind.createLabel(gui, '5:', 10, 186)
+tbx_x5 = QtBind.createLineEdit(gui, '0', 30, 184, 50, 22)
+tbx_y5 = QtBind.createLineEdit(gui, '0', 85, 184, 50, 22)
+tbx_d5 = QtBind.createLineEdit(gui, '1.0', 140, 184, 45, 22)
+tbx_r5 = QtBind.createLineEdit(gui, '1', 190, 184, 35, 22)
+btn_cap5 = QtBind.createButton(gui, 'btn_cap5_cb', 'Trade Pet Slot', 235, 183)
+
+QtBind.createLabel(gui, '6:', 10, 211)
+tbx_x6 = QtBind.createLineEdit(gui, '0', 30, 209, 50, 22)
+tbx_y6 = QtBind.createLineEdit(gui, '0', 85, 209, 50, 22)
+tbx_d6 = QtBind.createLineEdit(gui, '1.0', 140, 209, 45, 22)
+tbx_r6 = QtBind.createLineEdit(gui, '1', 190, 209, 35, 22)
+btn_cap6 = QtBind.createButton(gui, 'btn_cap6_cb', 'Scale Button', 235, 208)
+
+QtBind.createLabel(gui, '7:', 10, 236)
+tbx_x7 = QtBind.createLineEdit(gui, '0', 30, 234, 50, 22)
+tbx_y7 = QtBind.createLineEdit(gui, '0', 85, 234, 50, 22)
+tbx_d7 = QtBind.createLineEdit(gui, '1.0', 140, 234, 45, 22)
+tbx_r7 = QtBind.createLineEdit(gui, '1', 190, 234, 35, 22)
+btn_cap7 = QtBind.createButton(gui, 'btn_cap7_cb', 'Star Select', 235, 233)
+
+QtBind.createLabel(gui, '8:', 10, 261)
+tbx_x8 = QtBind.createLineEdit(gui, '0', 30, 259, 50, 22)
+tbx_y8 = QtBind.createLineEdit(gui, '0', 85, 259, 50, 22)
+tbx_d8 = QtBind.createLineEdit(gui, '1.0', 140, 259, 45, 22)
+tbx_r8 = QtBind.createLineEdit(gui, '1', 190, 259, 35, 22)
+btn_cap8 = QtBind.createButton(gui, 'btn_cap8_cb', 'Confirm', 235, 258)
+
+btn_add = QtBind.createButton(gui, 'btn_add_cb', 'Add/Update', 10, 290)
+btn_del = QtBind.createButton(gui, 'btn_del_cb', 'Delete', 110, 290)
+QtBind.createButton(gui, 'btn_edit_cmd_cb', 'Edit', 195, 290)
+btn_auto_start = QtBind.createButton(gui, 'btn_auto_start_cb', 'Auto Start', 280, 290)
+btn_stop_auto = QtBind.createButton(gui, '_stop_auto_action', 'Stop', 365, 290)
 
 # Saved Commands list
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Saved Commands:</b></font>', 470, 7)
-
-lst_cmds = QtBind.createList(gui, 470, 20, 250, 100)
-
-
+QtBind.createLabel(gui, 'Saved Commands:', 390, 38)
+lst_cmds = QtBind.createList(gui, 390, 62, 370, 85)
+btn_notifications = QtBind.createButton(gui, 'show_notifications_cb', 'Notifications', 390, 155)
 
 chk_pairs = None
+QtBind.createLabel(gui, 'Town', 390, 185)
+QtBind.createLabel(gui, 'Command', 495, 185)
+QtBind.createLabel(gui, 'Script', 600, 185)
+tbx_town1 = QtBind.createCombobox(gui, 390, 209, 100, 22)
+tbx_pc1 = QtBind.createCombobox(gui, 495, 209, 100, 22)
+tbx_ps1 = QtBind.createCombobox(gui, 600, 209, 160, 22)
+tbx_town2 = QtBind.createCombobox(gui, 390, 236, 100, 22)
+tbx_pc2 = QtBind.createCombobox(gui, 495, 236, 100, 22)
+tbx_ps2 = QtBind.createCombobox(gui, 600, 236, 160, 22)
+for _t in ['Jangan', 'Donwhang', 'Hotan']:
+    QtBind.append(gui, tbx_town1, _t)
+    QtBind.append(gui, tbx_town2, _t)
+btn_refresh_scripts = QtBind.createButton(gui, 'btn_refresh_scripts_cb', 'Refresh Scripts', 495, 290)
+btn_save_pairs = QtBind.createButton(gui, 'btn_save_pairs_cb', 'Update scripts', 625, 290)
 
-btn_refresh_scripts=QtBind.createButton(gui,'btn_refresh_scripts_cb','🔄 Refresh Scripts',_rx+85,258)
+QtBind.createLabel(gui, 'Limit Trade:', 10, 322)
+tbx_max_trips = QtBind.createLineEdit(gui, '0', 115, 320, 48, 22)
+QtBind.createLabel(gui, 'Done:', 170, 322)
+lbl_trips_done = QtBind.createLabel(gui, '0', 220, 322, 45)
+QtBind.createLabel(gui, 'Pet:', 280, 322)
+cbx_pet = QtBind.createCombobox(gui, 315, 319, 170, 22)
+QtBind.createButton(gui, 'btn_load_pets_g1_cb', 'Pet Load', 495, 319)
 
-btn_save_pairs=QtBind.createButton(gui,'btn_save_pairs_cb','💾 Save',_rx+195,258)
-
-
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>  Town➡️</b></font>',_rx+15,170)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>Command➡️</b></font>',_rx+120,170)
-
-QtBind.createLabel(gui,'<font color="#FF0000"><b>Script➡️</b></font>',_rx+220,170)
-
-
-
-tbx_town1=QtBind.createCombobox(gui,_rx+15,188,95,22)
-
-for _t in ['Jangan','Donwhang','Hotan']: QtBind.append(gui,tbx_town1,_t)
-
-tbx_pc1=QtBind.createCombobox(gui,_rx+115,188,95,22)
-
-tbx_ps1=QtBind.createCombobox(gui,_rx+215,188,145,22)
-
-
-
-tbx_town2=QtBind.createCombobox(gui,_rx+15,214,95,22)
-
-for _t in ['Jangan','Donwhang','Hotan']: QtBind.append(gui,tbx_town2,_t)
-
-tbx_pc2=QtBind.createCombobox(gui,_rx+115,214,95,22)
-
-tbx_ps2=QtBind.createCombobox(gui,_rx+215,214,145,22)
-
-
-
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Limit Trade:</b></font>', 8, 291)
-
-tbx_max_trips = QtBind.createLineEdit(gui, '0', 78, 289, 30, 18)
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Done:</b></font>', 110, 291)
-
-lbl_trips_done = QtBind.createLabel(gui, '<font color="#FF0000"><b>0</b></font>', 148, 292)
-
-
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>🐫Pet:</b></font>', 170, 291)
-
-cbx_pet = QtBind.createCombobox(gui, 210, 289, 130, 22)
-
-QtBind.createButton(gui, 'btn_load_pets_g1_cb', '🐫 Pet Load',_rx+280, 258)
-
-
-
-QtBind.createLabel(gui, '<font color="#FF0000"><b>Script DeaTH:</b></font>', 350, 293)
-
-tbx_death_scr = QtBind.createCombobox(gui, 430, 289, 130, 22)
-
-
-
-chk_char_death = QtBind.createCheckBox(gui, 'chk_char_death_cb', 'Char Death', 560, 289)
-
-chk_pet_death  = QtBind.createCheckBox(gui, 'chk_pet_death_cb',  'Pet Death',  640, 289)
-
+QtBind.createLabel(gui, 'Script Death:', 10, 351)
+tbx_death_scr = QtBind.createCombobox(gui, 110, 348, 160, 22)
+chk_char_death = QtBind.createCheckBox(gui, '', 'Char Death', 280, 349)
+chk_pet_death = QtBind.createCheckBox(gui, '', 'Pet Death', 495, 349)
 QtBind.setChecked(gui, chk_char_death, True)
+QtBind.setChecked(gui, chk_pet_death, True)
 
-QtBind.setChecked(gui, chk_pet_death,  True)
+QtBind.createLabel(gui, 'Status:', 10, 380)
+lbl_status = QtBind.createLabel(gui, 'Idle', 80, 380, 300)
+QtBind.createLabel(gui, 'Char:', 390, 380)
+lbl_char = QtBind.createLabel(gui, '—', 455, 380, 120)
+QtBind.createLabel(gui, 'Window:', 585, 380)
+lbl_window = QtBind.createLabel(gui, '—', 650, 380, 110)
+lbl_death_status = QtBind.createLabel(gui, 'Idle', 10, 404, 370)
+lbl_pet_status = QtBind.createLabel(gui, '—', 390, 404, 370)
 
-
-
-lbl_death_status = QtBind.createLabel(gui, '<font color="#FF0000">Idle</font>', 8, 316)
-
-lbl_pet_status   = QtBind.createLabel(gui, '<font color="#FF0000">—</font>',   200, 316)
-
-
-
-# ── Status ───────────────────────────────────────────────────
-
-QtBind.createLabel(gui,'<font color="#FF0000">Status:</font>',8,335)
-
-lbl_status=QtBind.createLabel(gui,'<font color="#FF0000">Idle</font>',55,335)
-
-QtBind.createLabel(gui,'<font color="#FF0000">Char:</font>',160,335)
-
-lbl_char=QtBind.createLabel(gui,'<font color="#FF0000">—</font>',195,335)
-
-QtBind.createLabel(gui,'<font color="#FF0000">Window:</font>',260,335)
-
-lbl_window=QtBind.createLabel(gui,'<font color="#FF0000">—</font>',310,335)
-
-btn_notifications = QtBind.createButton(
-    gui, 'show_notifications_cb', '🔔 Notifications', 470, 123
-)
-QtBind.createLabel(
-    gui, u'<font color="#FF0000"><b>⚜ Made By Silkbot</b></font>', 565, 150
-)
-
-# Notification settings open as a page inside this tab. The list is an opaque
-# backdrop, keeping the original (already crowded) AutoTrade UI unchanged.
-_NOTIFY_OFFSCREEN_X = 1200
+# Notification settings open as a page of their own inside this tab.
+_NOTIFY_OFFSCREEN_X = -3000
 _notification_widgets = []
 
 def _notification_widget(widget, x, y):
@@ -427,64 +604,58 @@ def _notification_widget(widget, x, y):
     QtBind.move(gui, widget, _NOTIFY_OFFSCREEN_X, y)
     return widget
 
-_notification_widget(QtBind.createList(gui, _NOTIFY_OFFSCREEN_X, 0, 720, 350), 0, 0)
 _notification_widget(
-    QtBind.createLabel(gui, '<font color="#FF0000"><b>FAutoTrade Notifications</b></font>',
-                       _NOTIFY_OFFSCREEN_X, 10), 15, 10)
+    QtBind.createLabel(gui, '<b>Notifications</b>',
+                       _NOTIFY_OFFSCREEN_X, 10), 10, 10)
 _notification_widget(
-    QtBind.createButton(gui, 'hide_notifications_cb', '↩ Back', _NOTIFY_OFFSCREEN_X, 5),
-    640, 5)
+    QtBind.createButton(gui, 'hide_notifications_cb', 'Back', _NOTIFY_OFFSCREEN_X, 5),
+    685, 8)
 
 chk_notify_discord = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb', 'Enable Discord',
-                          _NOTIFY_OFFSCREEN_X, 45), 15, 45)
+                          _NOTIFY_OFFSCREEN_X, 45), 10, 45)
 _notification_widget(
-    QtBind.createLabel(gui, 'Webhook URL:', _NOTIFY_OFFSCREEN_X, 75), 15, 75)
+    QtBind.createLabel(gui, 'Webhook URL:', _NOTIFY_OFFSCREEN_X, 75), 10, 76)
 tbx_notify_discord_webhook = _notification_widget(
-    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 70, 430, 22), 105, 70)
+    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 70, 430, 22), 130, 74)
 _notification_widget(
-    QtBind.createButton(gui, 'test_discord_notification_cb', '🧪 Test Discord',
-                        _NOTIFY_OFFSCREEN_X, 68), 550, 68)
+    QtBind.createButton(gui, 'test_discord_notification_cb', 'Test Discord',
+                        _NOTIFY_OFFSCREEN_X, 68), 580, 73)
 
 chk_notify_telegram = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb', 'Enable Telegram',
-                          _NOTIFY_OFFSCREEN_X, 110), 15, 110)
+                          _NOTIFY_OFFSCREEN_X, 110), 10, 115)
 _notification_widget(
-    QtBind.createLabel(gui, 'Bot Token:', _NOTIFY_OFFSCREEN_X, 140), 15, 140)
+    QtBind.createLabel(gui, 'Bot Token:', _NOTIFY_OFFSCREEN_X, 140), 10, 146)
 tbx_notify_telegram_token = _notification_widget(
-    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 135, 330, 22), 105, 135)
+    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 135, 330, 22), 130, 144)
 _notification_widget(
-    QtBind.createLabel(gui, 'Chat ID:', _NOTIFY_OFFSCREEN_X, 170), 15, 170)
+    QtBind.createLabel(gui, 'Chat ID:', _NOTIFY_OFFSCREEN_X, 170), 10, 176)
 tbx_notify_telegram_chat_id = _notification_widget(
-    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 165, 180, 22), 105, 165)
+    QtBind.createLineEdit(gui, '', _NOTIFY_OFFSCREEN_X, 165, 180, 22), 130, 174)
 _notification_widget(
-    QtBind.createButton(gui, 'test_telegram_notification_cb', '🧪 Test Telegram',
-                        _NOTIFY_OFFSCREEN_X, 133), 550, 133)
+    QtBind.createButton(gui, 'test_telegram_notification_cb', 'Test Telegram',
+                        _NOTIFY_OFFSCREEN_X, 133), 580, 143)
 
 _notification_widget(
-    QtBind.createLabel(gui, '<font color="#FF0000"><b>Notify me about</b></font>',
-                       _NOTIFY_OFFSCREEN_X, 195), 15, 195)
+    QtBind.createLabel(gui, '<b>Notify me about</b>',
+                       _NOTIFY_OFFSCREEN_X, 195), 10, 215)
 chk_notify_start_stop = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb', 'Start / Stop',
-                          _NOTIFY_OFFSCREEN_X, 218), 15, 218)
+                          _NOTIFY_OFFSCREEN_X, 218), 10, 240)
 chk_notify_trips = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb', 'Trip completed / limit',
-                          _NOTIFY_OFFSCREEN_X, 218), 145, 218)
+                          _NOTIFY_OFFSCREEN_X, 218), 165, 240)
 chk_notify_deaths = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb',
                           'Character / transport death', _NOTIFY_OFFSCREEN_X, 218),
-    330, 218)
+    400, 240)
 chk_notify_errors = _notification_widget(
     QtBind.createCheckBox(gui, 'notification_setting_changed_cb', 'Script / pet errors',
-                          _NOTIFY_OFFSCREEN_X, 245), 15, 245)
+                          _NOTIFY_OFFSCREEN_X, 245), 10, 266)
 
-_notification_widget(
-    QtBind.createButton(gui, 'save_notification_settings_cb', '💾 Save Notifications',
-                        _NOTIFY_OFFSCREEN_X, 270), 15, 270)
 lbl_notification_status = _notification_widget(
-    QtBind.createLabel(gui,
-                       '<font color="#FF0000">Settings are stored per character.</font>',
-                       _NOTIFY_OFFSCREEN_X, 278), 170, 278)
+    QtBind.createLabel(gui, 'Settings are stored per character.', _NOTIFY_OFFSCREEN_X, 300, 740), 10, 300)
 
 # ── Click fields list (used by form helpers & cap callbacks) ──
 _CLICK_FIELDS = None  # will be set after GUI creation
@@ -599,6 +770,7 @@ _notification_settings = {
     'notify_deaths': True,
     'notify_errors': True,
 }
+_NOTIFICATION_DEFAULTS = dict(_notification_settings)
 _notification_last_sent = {}
 _notification_lock = threading.Lock()
 
@@ -848,7 +1020,7 @@ def _populate_pet_combobox():
 
         cur = ''
 
-        try: cur = QtBind.text(gui, cbx_pet).strip()
+        try: cur = QtBind.text(gui, cbx_pet).strip() or (autosave.saved or {}).get('pet_name', '')
 
         except: pass
 
@@ -1033,54 +1205,47 @@ def _cfg_dir():
 
 
 
-def _cfg_path():
+def _old_settings(server, name):
 
-    try:
+    # older versions also wrote <character>_<server>.json
 
-        c = get_character_data()
-
-        if c and c.get('name') and c.get('server'):
-
-            name   = c['name'].strip()
-
-            server = c['server'].strip()
-
-
-            p1 = os.path.join(_cfg_dir(), f"{server}_{name}.json")
-
-            p2 = os.path.join(_cfg_dir(), f"{name}_{server}.json")
-
-            if os.path.exists(p2) and not os.path.exists(p1):
-
-                return p2
-
-            return p1
-
-    except: pass
-
-    return os.path.join(_cfg_dir(), 'default.json')
+    return os.path.join(_cfg_dir(), f"{name}_{server}.json")
 
 
 
-def _save_config():
+def _kept(widget, old):
 
-    path = _cfg_path()
+    # a saved name that is not in the list at the moment (script, command, pet) stays saved
 
-    if not path: _set_status('Not in game!'); return
+    text = QtBind.text(gui, widget).strip()
+
+    old = str(old or '')
+
+    return old if not text and old and old not in QtBind.getItems(gui, widget) else text
+
+
+
+def _read_settings():
+
+    saved = autosave.saved or {}
+
+    old = (saved.get('pairs') or []) + [{}, {}]
 
     pairs = []
 
-    for town_tbx,pc,ps in [(tbx_town1,tbx_pc1,tbx_ps1),(tbx_town2,tbx_pc2,tbx_ps2)]:
+    for i,(town_tbx,pc,ps) in enumerate([(tbx_town1,tbx_pc1,tbx_ps1),(tbx_town2,tbx_pc2,tbx_ps2)]):
 
-        pairs.append({'town':QtBind.text(gui,town_tbx).strip(),
+        pairs.append({'town':_kept(town_tbx, old[i].get('town')),
 
-                      'cmd':QtBind.text(gui,pc).strip(),
+                      'cmd':_kept(pc, old[i].get('cmd')),
 
-                      'scr':QtBind.text(gui,ps).strip()})
+                      'scr':_kept(ps, old[i].get('scr'))})
 
-    data = {'commands':_commands,'pairs':pairs,'pairs_enabled':_auto_running,
+    _read_notification_settings_from_gui()
 
-            'death_script':QtBind.text(gui,tbx_death_scr).strip(),
+    return {'commands':_commands,'pairs':pairs,
+
+            'death_script':_kept(tbx_death_scr, saved.get('death_script')),
 
             'death_enabled': True,
 
@@ -1088,72 +1253,75 @@ def _save_config():
 
             'pet_death_enabled':  QtBind.isChecked(gui, chk_pet_death),
 
-            'pet_name':QtBind.text(gui,cbx_pet).strip(),
+            'pet_name':_kept(cbx_pet, saved.get('pet_name')),
 
-            'limit_trade':QtBind.text(gui,tbx_max_trips).strip() if tbx_max_trips else '0',
+            'limit_trade':QtBind.text(gui,tbx_max_trips).strip(),
+
             'notifications':dict(_notification_settings)}
-    try:
-
-        with open(path,'w',encoding='utf-8') as f: json.dump(data,f,indent=2,ensure_ascii=False)
-
-        _set_status('Saved!')
-
-    except Exception as e: log(f'[AutoTrade] ❌ save error: {e}')
 
 
 
-def _load_config():
-    global _commands, _notification_settings
-    path = _cfg_path()
+def _show_settings(data):
 
-    if not path or not os.path.exists(path): return
+    global _commands
 
-    try:
+    _commands = dict(data.get('commands') or {})
 
-        with open(path,'r',encoding='utf-8') as f: data = json.load(f)
+    _refresh_list(); _refresh_cmd_comboboxes()
 
-        _commands = data.get('commands',{})
+    _refresh_scripts_comboboxes()
 
-        _refresh_list(); _refresh_cmd_comboboxes()
+    _refresh_death_scripts()
 
-        pairs = data.get('pairs',[])
+    pairs = (data.get('pairs') or []) + [{}, {}]
 
-        for i,(town_tbx,pc,ps) in enumerate([(tbx_town1,tbx_pc1,tbx_ps1),(tbx_town2,tbx_pc2,tbx_ps2)]):
+    for i,(town_tbx,pc,ps) in enumerate([(tbx_town1,tbx_pc1,tbx_ps1),(tbx_town2,tbx_pc2,tbx_ps2)]):
 
-            if i<len(pairs):
+        _choose(town_tbx,pairs[i].get('town',''))
 
-                QtBind.setText(gui,town_tbx,pairs[i].get('town',''))
+        _choose(pc,pairs[i].get('cmd',''))
 
-                QtBind.setText(gui,pc,pairs[i].get('cmd',''))
+        _choose(ps,pairs[i].get('scr',''))
 
-                QtBind.setText(gui,ps,pairs[i].get('scr',''))
+    _choose(tbx_death_scr,data.get('death_script',''))
 
-        try: QtBind.setText(gui,tbx_death_scr,data.get('death_script',''))
+    QtBind.setChecked(gui, chk_char_death, bool(data.get('char_death_enabled', True)))
 
-        except: pass
+    QtBind.setChecked(gui, chk_pet_death,  bool(data.get('pet_death_enabled',  True)))
 
-        try: QtBind.setChecked(gui, chk_char_death, data.get('char_death_enabled', True))
+    _choose(cbx_pet,data.get('pet_name',''))
 
-        except: pass
+    _populate_pet_combobox()
 
-        try: QtBind.setChecked(gui, chk_pet_death,  data.get('pet_death_enabled',  True))
+    QtBind.setText(gui,tbx_max_trips,str(data.get('limit_trade','0')))
 
-        except: pass
+    notifications = data.get('notifications')
 
-        try: QtBind.setText(gui,cbx_pet,data.get('pet_name',''))
+    for key in _notification_settings:
 
-        except: pass
+        _notification_settings[key] = _NOTIFICATION_DEFAULTS[key]
 
-        try: QtBind.setText(gui,tbx_max_trips,data.get('limit_trade','0'))
-        except: pass
-        loaded_notifications = data.get('notifications', {})
-        if isinstance(loaded_notifications, dict):
-            for key in _notification_settings:
-                if key in loaded_notifications:
-                    _notification_settings[key] = loaded_notifications[key]
-        _apply_notification_settings_to_gui()
-        log(f'[AutoTrade] Loaded: {os.path.basename(path)}')
-    except Exception as e: log(f'[AutoTrade] ❌ load error: {e}')
+        if isinstance(notifications, dict) and key in notifications:
+
+            _notification_settings[key] = notifications[key]
+
+    _apply_notification_settings_to_gui()
+
+    _refresh_npc_combobox()
+
+    if data: log('[AutoTrade] Settings loaded.')
+
+
+
+def _choose(widget, text):
+
+    # the entry of a list box, nothing when it is not in the list
+
+    items = QtBind.getItems(gui, widget)
+
+    QtBind.setIndex(gui, widget, items.index(text) if text in items else -1)
+
+
 
 # ============================================================
 
@@ -1264,6 +1432,7 @@ def _send_telegram_worker(token, chat_id, title, message):
 
 def _queue_notification(message, event='errors', force_discord=False,
                         force_telegram=False):
+    message = QtBind.vi(message)
     option_key = {
         'start_stop': 'notify_start_stop',
         'trips': 'notify_trips',
@@ -1304,6 +1473,7 @@ def _queue_notification(message, event='errors', force_discord=False,
 
 def show_notifications_cb():
     _apply_notification_settings_to_gui()
+    QtBind.cover(gui, [widget for widget, x, y in _notification_widgets])
     for widget, x, y in _notification_widgets:
         QtBind.move(gui, widget, x, y)
     _set_notification_status('Settings are stored per character.')
@@ -1311,6 +1481,7 @@ def show_notifications_cb():
 def hide_notifications_cb():
     for widget, x, y in _notification_widgets:
         QtBind.move(gui, widget, _NOTIFY_OFFSCREEN_X, y)
+    QtBind.uncover(gui)
 
 def discord_clicked():
     try:
@@ -1321,41 +1492,30 @@ def discord_clicked():
         _set_status('Could not open Discord invite')
 
 def notification_setting_changed_cb(checked=False):
-    _set_notification_status('Unsaved changes.')
+    if (QtBind.isChecked(gui, chk_notify_discord) and
+            not _discord_webhook_valid(QtBind.text(gui, tbx_notify_discord_webhook))):
+        _set_notification_status('Enter a valid Discord webhook URL.')
+    elif (QtBind.isChecked(gui, chk_notify_telegram) and
+            not _telegram_credentials_valid(QtBind.text(gui, tbx_notify_telegram_token),
+                                            QtBind.text(gui, tbx_notify_telegram_chat_id))):
+        _set_notification_status('Enter a valid Telegram token and Chat ID.')
+    else:
+        _set_notification_status('Settings are stored per character.')
+    return True
 
 def _read_notification_settings_from_gui():
-    webhook = QtBind.text(gui, tbx_notify_discord_webhook).strip()
-    token = QtBind.text(gui, tbx_notify_telegram_token).strip()
-    chat_id = QtBind.text(gui, tbx_notify_telegram_chat_id).strip()
-    discord_enabled = QtBind.isChecked(gui, chk_notify_discord)
-    telegram_enabled = QtBind.isChecked(gui, chk_notify_telegram)
-
-    if discord_enabled and not _discord_webhook_valid(webhook):
-        _set_notification_status('Enter a valid Discord webhook URL.')
-        return False
-    if telegram_enabled and not _telegram_credentials_valid(token, chat_id):
-        _set_notification_status('Enter a valid Telegram token and Chat ID.')
-        return False
-
     with _notification_lock:
         _notification_settings.update({
-            'discord_enabled': discord_enabled,
-            'discord_webhook': webhook,
-            'telegram_enabled': telegram_enabled,
-            'telegram_bot_token': token,
-            'telegram_chat_id': chat_id,
+            'discord_enabled': QtBind.isChecked(gui, chk_notify_discord),
+            'discord_webhook': QtBind.text(gui, tbx_notify_discord_webhook).strip(),
+            'telegram_enabled': QtBind.isChecked(gui, chk_notify_telegram),
+            'telegram_bot_token': QtBind.text(gui, tbx_notify_telegram_token).strip(),
+            'telegram_chat_id': QtBind.text(gui, tbx_notify_telegram_chat_id).strip(),
             'notify_start_stop': QtBind.isChecked(gui, chk_notify_start_stop),
             'notify_trips': QtBind.isChecked(gui, chk_notify_trips),
             'notify_deaths': QtBind.isChecked(gui, chk_notify_deaths),
             'notify_errors': QtBind.isChecked(gui, chk_notify_errors),
         })
-    return True
-
-def save_notification_settings_cb():
-    if not _read_notification_settings_from_gui():
-        return
-    _save_config()
-    _set_notification_status('Notification settings saved.')
 
 def test_discord_notification_cb():
     webhook = QtBind.text(gui, tbx_notify_discord_webhook).strip()
@@ -1889,18 +2049,6 @@ def _refresh_npc_combobox():
 
 
 
-def chk_char_death_cb(checked=False):
-
-    _save_config()
-
-
-
-def chk_pet_death_cb(checked=False):
-
-    _save_config()
-
-
-
 def btn_load_npcs_cb():
 
     _refresh_npc_combobox()
@@ -1925,7 +2073,6 @@ def _set_death_status(txt):
 
 def btn_save_pairs_cb():
 
-    _save_config()
 
     _auto_append_par_to_scripts()
 
@@ -1968,7 +2115,7 @@ def _auto_append_par_to_scripts():
 
                 f.write(result)
 
-        _set_status('Saved + Scripts updated!')
+        _set_status('Scripts updated!')
 
     except Exception as e:
 
@@ -1984,7 +2131,7 @@ def btn_add_cb():
 
     _commands[cmd] = _form_to_entry()
 
-    _refresh_list(); _refresh_cmd_comboboxes(); _save_config()
+    _refresh_list(); _refresh_cmd_comboboxes()
 
     _set_status(f'Saved: {cmd}')
 
@@ -2002,7 +2149,7 @@ def btn_del_cb():
 
         del _commands[keys[idx]]
 
-        _refresh_list(); _refresh_cmd_comboboxes(); _save_config()
+        _refresh_list(); _refresh_cmd_comboboxes()
 
     except: pass
 
@@ -3377,19 +3524,7 @@ def joined_game():
     except: pass
 
 
-    def _delayed_load():
-
-        time.sleep(1.5)
-
-        _load_config()
-
-        _refresh_scripts_comboboxes()
-
-        _refresh_death_scripts()
-
-        _refresh_npc_combobox()
-
-    threading.Thread(target=_delayed_load, daemon=True).start()
+    autosave.enter()
 
 
     def _fill_pet_combobox():
@@ -3599,7 +3734,7 @@ def teleported():
 
 def event_loop():
 
-    pass
+    autosave.tick()
 
 
 
@@ -3776,7 +3911,6 @@ def handle_event(t, data):
 
 # ============================================================
 
-_load_config()
 
 _refresh_scripts_comboboxes()
 
@@ -3784,7 +3918,142 @@ _refresh_death_scripts()
 
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, _read_settings, _show_settings, old=_old_settings)
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 R_ciipe_8HES_RE_0Qb9uiwOwDInE3q7QwtVMPZc0EtY7ekzPGxIXtk2viXrNXqzxp2nfBd0-71mGwT9GS6D-Q
+# silkbot-seal: k1 ne-PlmTRrSVf2eCe2sBQOCHsTuVDvjhqIQMbHAMa7LIn8gxRikWrIhDvq39Wkx-_Wk4xQoyLcvXImmjps4tjPg

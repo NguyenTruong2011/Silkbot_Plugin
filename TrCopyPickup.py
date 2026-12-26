@@ -1,7 +1,7 @@
 # Name: TrCopyPickup
 # Description: Copies the Items > Lọc vật phẩm marks (pick, pet pick, sell, store, take, guild store / take, amounts) of this character to other characters.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # S69 (2026-12-19, user: "copy sang các cài đặt nhặt đồ này sang cho nhân vật khác ... set 1 nv xong họ sẽ copy qua").
 # User's rules: one profile at a time (characters may share no profile), several characters of it; only the marks of
@@ -9,6 +9,7 @@
 # settings file change, the profile stays, no backup; a target whose Silkbot runs takes them at once. The work is
 # Silkbot's own S69_PickupCopy (core); this window only chooses. The copy runs on a thread of its own; the window is
 # only updated by event_loop.
+# 1.1 (2026-12-26, user): always in Vietnamese; the page laid out for Silkbot.
 
 __silkbot_name__ = 'TrCopyPickup'
 
@@ -19,7 +20,7 @@ import threading
 import time
 
 name = 'TrCopyPickup'
-version = 1.0
+version = 1.1
 
 # --------------------------------------------------------------------------------------------------------------------
 # Silkbot's core (pythonnet)
@@ -57,10 +58,7 @@ def _copier():
 
 
 def _vn():
-    try:
-        return str(_core.Kernel.Language or "").lower().startswith("vn")
-    except Exception:
-        return True
+    return True  # 2026-12-26, user: Vietnamese, whatever Silkbot's language is
 
 
 _TEXT = {
@@ -125,25 +123,26 @@ def _say(text):
 
 gui = QtBind.init(__name__, name)
 
-lblSource = QtBind.createLabel(gui, T('no_source') + ' ' * 40, 10, 10)
+# the label takes its longest text: a label is sized once
+lblSource = QtBind.createLabel(gui, '<table width="750"><tr><td>%s</td></tr></table>' % T('no_source'), 10, 10)
 lblProfile = QtBind.createLabel(gui, T('profile'), 10, 43)
-cmbProfile = QtBind.createCombobox(gui, 80, 40, 200, 22)
-btnRefresh = QtBind.createButton(gui, 'refresh_clicked', T('refresh'), 290, 39)
+cmbProfile = QtBind.createCombobox(gui, 80, 40, 240, 22)
+btnRefresh = QtBind.createButton(gui, 'refresh_clicked', T('refresh'), 330, 39)
 
-lblChars = QtBind.createLabel(gui, T('chars'), 10, 75)
-lblTargets = QtBind.createLabel(gui, T('targets'), 410, 75)
-lstChars = QtBind.createList(gui, 10, 95, 280, 185)
-btnAdd = QtBind.createButton(gui, 'add_clicked', T('add'), 300, 100)
-btnRemove = QtBind.createButton(gui, 'remove_clicked', T('remove'), 300, 135)
-btnAddAll = QtBind.createButton(gui, 'add_all_clicked', T('add_all'), 300, 190)
-btnRemoveAll = QtBind.createButton(gui, 'remove_all_clicked', T('remove_all'), 300, 225)
-lstTargets = QtBind.createList(gui, 410, 95, 280, 185)
+lblChars = QtBind.createLabel(gui, T('chars'), 10, 73)
+lblTargets = QtBind.createLabel(gui, T('targets'), 450, 73)
+lstChars = QtBind.createList(gui, 10, 97, 310, 150)
+btnAdd = QtBind.createButton(gui, 'add_clicked', T('add'), 345, 100)
+btnRemove = QtBind.createButton(gui, 'remove_clicked', T('remove'), 345, 130)
+btnAddAll = QtBind.createButton(gui, 'add_all_clicked', T('add_all'), 345, 180)
+btnRemoveAll = QtBind.createButton(gui, 'remove_all_clicked', T('remove_all'), 345, 210)
+lstTargets = QtBind.createList(gui, 450, 97, 310, 150)
 
-btnCopy = QtBind.createButton(gui, 'copy_clicked', T('copy') + '      ', 10, 292)
-lblWhat = QtBind.createLabel(gui, T('what'), 10, 318)
-lblWhat2 = QtBind.createLabel(gui, T('what2'), 10, 342)
-lblLog = QtBind.createLabel(gui, T('log'), 10, 370)
-lstLog = QtBind.createList(gui, 10, 394, 690, 95)
+btnCopy = QtBind.createButton(gui, 'copy_clicked', T('copy'), 10, 256)
+lblWhat = QtBind.createLabel(gui, T('what'), 10, 285)
+lblWhat2 = QtBind.createLabel(gui, T('what2'), 10, 309)
+lblLog = QtBind.createLabel(gui, T('log'), 10, 334)
+lstLog = QtBind.createList(gui, 10, 358, 750, 70)
 
 QtBind.setToolTip(gui, btnCopy, T('what') + ' ' + T('what2'))
 
@@ -302,4 +301,4 @@ def event_loop():
 
 
 log('Plugin: ' + name + ' v' + str(version) + ' successfully loaded')
-# silkbot-seal: k1 UBhMCjVezJrX4E2c_D6mK6Mprw5u4oLaoZOP8nlhIiSUlfQOQIsrjqAUKdrjaOvf9Wjan_K3rQfxabViB9DE3A
+# silkbot-seal: k1 YLxCkgxpBDxcOhzuqm49MEmki2oL6aBMblGv_ZZEB01pQtS8TTbPF3CWNnTibnPJ_eH_2mO9IWH7gHSJCKYLRg

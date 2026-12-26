@@ -1,16 +1,363 @@
 # Name: TrInventoryManager
 # Description: Sorts character inventory and personal storage with configurable category rules.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FInventoryManager' (FInventoryManager.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change; one file for every character, the other running
+# Silkbots follow (no Save button).
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrInventoryManager'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'Potion': 'Thuốc hồi',
+    'Pill': 'Thuốc viên',
+    'Ammo': 'Tên / đạn',
+    'Weapon': 'Vũ khí',
+    'Armor': 'Giáp',
+    'Accessory': 'Trang sức',
+    'Other Equipment': 'Trang bị khác',
+    'Alchemy Material': 'Nguyên liệu ép đồ',
+    'Stone': 'Đá',
+    'Quest': 'Nhiệm vụ',
+    'Return Scroll': 'Cuộn về thành',
+    'Scroll': 'Cuộn',
+    'Pet Item': 'Đồ của pet',
+    'Trade Item': 'Hàng buôn',
+    'Misc': 'Khác',
+    'Elixir': 'Elixir',
+    'IDLE': 'Sẵn sàng',
+    'PREVIEW_READY': 'Xem trước xong',
+    'PREPARING': 'Đang chuẩn bị',
+    'SORTING': 'Đang xếp',
+    'WAITING_RESPONSE': 'Chờ server trả lời',
+    'WAITING_SNAPSHOT': 'Chờ cập nhật',
+    'VERIFYING': 'Đang kiểm tra',
+    'REPLANNING': 'Đang tính lại',
+    'DONE': 'Đã xong',
+    'CANCELLED': 'Đã dừng',
+    'ERROR': 'Lỗi',
+    'Dashboard': 'Xếp nhanh',
+    'Inventory': 'Túi đồ',
+    'Storage': 'Kho',
+    'QUICK SORT DASHBOARD': 'XẾP NHANH',
+    'One click refreshes, plans, and safely executes. Open personal storage before Storage Quick Sort.': 'Bấm một lần là xem, tính và xếp luôn. Muốn xếp kho thì phải mở kho cá nhân trước.',
+    'INVENTORY': 'TÚI ĐỒ',
+    'Ready': 'Sẵn sàng',
+    'Quick Sort Inventory': 'Xếp túi đồ',
+    'Inventory Details': 'Chi tiết túi',
+    'PERSONAL STORAGE': 'KHO CÁ NHÂN',
+    'Open storage first': 'Hãy mở kho trước',
+    'Quick Sort Storage': 'Xếp kho',
+    'Storage Details': 'Chi tiết kho',
+    'Last result: {}': 'Kết quả gần nhất: {}',
+    'SORTING RULES': 'THỨ TỰ XẾP TÚI',
+    'Move Up': 'Lên',
+    'Move Down': 'Xuống',
+    'Enable / Disable': 'Bật / Tắt',
+    'Reset Default': 'Đặt lại',
+    'Reset': 'Đặt lại',
+    'Up': 'Lên',
+    'Down': 'Xuống',
+    'INVENTORY STATUS': 'TRẠNG THÁI TÚI',
+    'Items:': 'Số ô có đồ:',
+    'State:': 'Đang:',
+    'Planned:': 'Cần chuyển:',
+    'Completed:': 'Đã chuyển:',
+    'Current:': 'Đang chuyển:',
+    'Requested:': 'Số lượng gửi:',
+    'Applied:': 'Server nhận:',
+    'Last response:': 'Trả lời cuối:',
+    'Refresh': 'Làm mới',
+    'Preview Sort': 'Xem trước',
+    'Start Sort': 'Bắt đầu',
+    'Cancel': 'Dừng',
+    'PREVIEW / UNCLASSIFIED ITEMS': 'XEM TRƯỚC KHI XẾP',
+    'Preview sends no packets. Review changes before starting.': 'Xem trước chưa chuyển món nào. Xem xong rồi hãy bấm Bắt đầu.',
+    'STORAGE RULES': 'THỨ TỰ XẾP KHO',
+    'STORAGE ITEMS / PREVIEW': 'ĐỒ TRONG KHO / XEM TRƯỚC',
+    'Preview first, or use Quick Sort from Dashboard.': 'Hãy xem trước, hoặc bấm Xếp kho ở trang Xếp nhanh.',
+    'PERSONAL STORAGE STATUS': 'TRẠNG THÁI KHO',
+    '{}. [x] {}': '{}. [x] {}',
+    '{}. [ ] {}': '{}. [ ] {}',
+    '{} x{} [{}]': '{} x{} [{}]',
+    '<EMPTY>': 'trống',
+    'Unavailable': 'Không đọc được',
+    'Pending': 'Đang chờ',
+    'Success': 'Được',
+    'Rejected': 'Bị từ chối',
+    'Personal storage is unavailable. Open it manually, then refresh.': 'Chưa đọc được kho cá nhân. Hãy tự mở kho rồi bấm Làm mới.',
+    '{} | EMPTY': '{} | trống',
+    'Snapshot captured: {} item(s), {} slot(s).': 'Đã đọc kho: {} món, {} ô.',
+    'Unavailable; open personal storage manually.': 'Không đọc được, hãy tự mở kho.',
+    'get_storage() is unavailable or has no loaded snapshot.': 'Chưa có dữ liệu kho.',
+    'Snapshot available': 'Đã đọc kho',
+    'Planning failed': 'Không tính được cách xếp',
+    'Planning error: {}': 'Lỗi khi tính cách xếp: {}',
+    'Preview only - zero packets sent.': 'Mới xem trước, chưa chuyển món nào.',
+    'Planned operations: {}': 'Số lần chuyển: {}',
+    '{}. {} {} -> {} (qty={})': '{}. {} {} -> {} (số lượng {})',
+    '... {} more operation(s)': '... còn {} lần chuyển nữa',
+    'Preview ready: {} operation(s).': 'Xem trước xong: {} lần chuyển.',
+    'Storage preview created: {} operation(s), zero packets sent.': 'Đã xem trước kho: {} lần chuyển, chưa chuyển món nào.',
+    'Inventory sorting is active.': 'Đang xếp túi đồ.',
+    'Open personal storage and try again.': 'Hãy mở kho cá nhân rồi thử lại.',
+    'Storage sorting blocked: no active storage NPC session.': 'Chưa xếp kho được: kho chưa mở.',
+    'Preview is stale; preview again.': 'Kho đã thay đổi, hãy xem trước lại.',
+    'Storage changed after preview. Create a new preview.': 'Kho đã thay đổi sau khi xem trước, hãy xem trước lại.',
+    'Sorting started from preview: {} operation(s).': 'Bắt đầu xếp: {} lần chuyển.',
+    'Quick Sort blocked: no active storage NPC session.': 'Chưa xếp kho được: kho chưa mở.',
+    'Storage planning failed: {}': 'Không tính được cách xếp kho: {}',
+    'Quick Sort prepared: {} operation(s).': 'Chuẩn bị xếp: {} lần chuyển.',
+    'Storage already sorted.': 'Kho đã đúng thứ tự.',
+    'Cancel requested; no new storage operation will be sent.': 'Đang dừng, không chuyển thêm món nào.',
+    'Storage sorting cancelled.': 'Đã dừng xếp kho.',
+    'Storage is unstable. Sorting cancelled.': 'Kho cứ thay đổi, đã dừng.',
+    'Storage replanning failed: {}': 'Không tính lại được cách xếp kho: {}',
+    'Storage sorting completed.': 'Đã xếp kho xong.',
+    'New storage plan: {} remaining operation(s).': 'Tính lại: còn {} lần chuyển.',
+    'Storage session ended. Open personal storage and try again.': 'Kho đã đóng. Hãy mở kho rồi thử lại.',
+    'Storage changed before injection; replanning without sending.': 'Kho vừa thay đổi, tính lại cách xếp.',
+    'Planned slot is outside personal storage.': 'Ô cần chuyển nằm ngoài kho.',
+    'Sorting {}/{}: {} -> {}': 'Đang xếp {}/{}: {} -> {}',
+    'Executing {}/{}: {} {} -> {} qty={}': 'Chuyển {}/{}: {} {} -> {} số lượng {}',
+    'Storage packet injection failed: {}': 'Không gửi được lệnh chuyển: {}',
+    'Storage response timed out. Open storage and try again.': 'Server không trả lời. Hãy mở kho rồi thử lại.',
+    'Storage became unavailable after B034.': 'Không đọc được kho sau khi chuyển.',
+    'Storage snapshot did not match the server response.': 'Kho không khớp với trả lời của server.',
+    'Snapshot verified for slots {} and {} (applied={}).': 'Đã kiểm tra ô {} và {} (chuyển {}).',
+    'Storage snapshot timed out after B034. Open storage and try again.': 'Chờ kho cập nhật quá lâu. Hãy mở kho rồi thử lại.',
+    '--- Category summary ---': '--- Đồ theo loại ---',
+    '{}: {}': '{}: {}',
+    '{} | {}': '{} | {}',
+    '--- Layout changes ---': '--- Các ô thay đổi ---',
+    'Slot {}: {} -> {}': 'Ô {}: {} -> {}',
+    'Inventory already matches the selected category order.': 'Túi đồ đã đúng thứ tự.',
+    '--- Planned operations: {} ---': '--- Số lần chuyển: {} ---',
+    '{}. Slot {} -> {} (qty={})': '{}. Ô {} -> {} (số lượng {})',
+    '--- Misc / unclassified: {} ---': '--- Đồ chưa rõ loại: {} ---',
+    'Slot {}: {} | {} | model={}': 'Ô {}: {} | {} | mã {}',
+    'Inventory unavailable': 'Không đọc được túi đồ',
+    'Snapshot captured: {} item(s).': 'Đã đọc túi: {} món.',
+    'Preview ready': 'Xem trước xong',
+    'Sort preview created: {} operation(s).': 'Đã xem trước: {} lần chuyển.',
+    'Inventory sorting blocked while a storage operation is active.': 'Đang xếp kho, chưa xếp túi được.',
+    'Inventory unavailable. Sorting stopped.': 'Không đọc được túi đồ, đã dừng.',
+    'Preview is stale': 'Túi đã thay đổi, hãy xem trước lại',
+    'Inventory changed after preview. Create a new preview.': 'Túi đồ đã thay đổi sau khi xem trước, hãy xem trước lại.',
+    'Wait for inventory': 'Chờ túi đồ ổn định',
+    'Inventory quiet period has not elapsed; sort not started.': 'Túi đồ vừa thay đổi, chờ một chút rồi bấm lại.',
+    'Preparing': 'Đang chuẩn bị',
+    'Inventory planning failed: {}': 'Không tính được cách xếp túi: {}',
+    'Inventory already sorted.': 'Túi đồ đã đúng thứ tự.',
+    'Quick Sort ready': 'Sẵn sàng xếp',
+    'Cancel requested; no new operation will be sent.': 'Đang dừng, không chuyển thêm món nào.',
+    'Sorting cancelled.': 'Đã dừng xếp.',
+    'Inventory is unstable. Sorting cancelled.': 'Túi đồ cứ thay đổi, đã dừng.',
+    'Replanning {}/{}': 'Tính lại {}/{}',
+    'Replanning failed: {}': 'Không tính lại được: {}',
+    'Inventory sorting completed.': 'Đã xếp túi đồ xong.',
+    'New plan created: {} remaining operation(s).': 'Tính lại: còn {} lần chuyển.',
+    'Sorting': 'Đang xếp',
+    'Internal safety lock prevented multiple pending operations.': 'Đang có lần chuyển chưa xong, đã dừng cho an toàn.',
+    'Inventory became unavailable before the next operation.': 'Không đọc được túi đồ, đã dừng.',
+    'Inventory changed before packet injection; replanning without sending.': 'Túi đồ vừa thay đổi, tính lại cách xếp.',
+    'Planned slot is outside the inventory.': 'Ô cần chuyển nằm ngoài túi.',
+    'Waiting response': 'Chờ server trả lời',
+    'Executing {}/{}: {} -> {} qty={}': 'Chuyển {}/{}: {} -> {} số lượng {}',
+    'Packet injection failed: {}': 'Không gửi được lệnh chuyển: {}',
+    'Storage NPC session captured: {}.': 'Đã mở kho ({}).',
+    'Storage session active.': 'Kho đang mở.',
+    'Storage session ended during sorting.': 'Kho bị đóng khi đang xếp.',
+    'Open personal storage.': 'Hãy mở kho cá nhân.',
+    'Unsupported storage B034 response: {}': 'Không đọc được trả lời của server: {}',
+    'Storage move rejected: {}. Open storage and try again.': 'Server không cho chuyển ({}). Hãy mở kho rồi thử lại.',
+    'B034 did not match the pending storage operation.': 'Trả lời của server không khớp lần chuyển.',
+    'B034 success: requested={} applied={}.': 'Server nhận: gửi {}, chuyển {}.',
+    'B034 success; verifying snapshot.': 'Đã chuyển, đang kiểm tra.',
+    'Capacity-limited merge: requested={} applied={}.': 'Ô đầy nên chỉ gộp được một phần: gửi {}, chuyển {}.',
+    'WARNING: server applied {} although {} was requested.': 'Lưu ý: server chuyển {} dù gửi {}.',
+    'Unsupported B034 response: {}': 'Không đọc được trả lời của server: {}',
+    'B034 rejected inventory operation.': 'Server không cho chuyển món này.',
+    'B034 did not match the pending operation.': 'Trả lời của server không khớp lần chuyển.',
+    'Waiting snapshot': 'Chờ túi đồ cập nhật',
+    'Verifying': 'Đang kiểm tra',
+    'B034 succeeded but inventory snapshot did not change.': 'Server báo đã chuyển nhưng túi đồ không đổi.',
+    'Unexpected inventory changes in slot(s): {}.': 'Có ô túi thay đổi ngoài dự tính: {}.',
+    'Snapshot verified for slots {} and {}.': 'Đã kiểm tra ô {} và {}.',
+    'Partial server application detected; replanning from actual snapshot.': 'Server chỉ chuyển một phần, tính lại cách xếp.',
+    'Sorting cancelled after pending response timeout.': 'Đã dừng (server không trả lời).',
+    'Inventory operation response timed out.': 'Server không trả lời lần chuyển.',
+    'Sorting cancelled after pending snapshot timeout.': 'Đã dừng (túi đồ không cập nhật).',
+    'Inventory snapshot update timed out after B034 success.': 'Đã chuyển nhưng túi đồ không cập nhật.',
+    'Disconnected': 'Mất kết nối',
+    'Open personal storage, then refresh.': 'Hãy mở kho cá nhân rồi bấm Làm mới.',
+    'Could not locate desired item for slot {}.': 'không tìm thấy món cho ô {}.',
+    'Could not locate desired storage item for slot {}.': 'không tìm thấy món cho ô kho {}.',
+    'Invalid settings ignored: {}': 'Bỏ qua cài đặt không đúng: {}',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import json
 import os
 import struct
@@ -19,7 +366,7 @@ import webbrowser
 
 
 pName = 'FInventoryManager'
-pVersion = '1.0'
+pVersion = '1.2'
 DISCORD_URL = ''
 LEGACY_CONFIG_DIRECTORY = 'InventoryManagerV1'
 
@@ -104,7 +451,7 @@ planned_total = 0
 connected_to_game = False
 inventory_quick_mode = False
 current_page = 'dashboard'
-OFFSCREEN_X = 3000
+OFFSCREEN_X = -3000
 
 STORAGE_UNKNOWN = 'UNKNOWN'
 STORAGE_SNAPSHOT_AVAILABLE = 'SNAPSHOT_AVAILABLE'
@@ -132,13 +479,6 @@ isro_storage_transition_time = 0.0
 def fixed_width_text(content, width):
     return ('<table width="%d" cellspacing="0" cellpadding="0">'
             '<tr><td>%s</td></tr></table>') % (width, content)
-
-
-def config_path():
-    root = get_config_dir()
-    if not root:
-        return None
-    return os.path.join(root, pName, 'settings.json')
 
 
 def legacy_config_path():
@@ -468,25 +808,6 @@ def settings_data():
     }
 
 
-def save_settings():
-    path = config_path()
-    if not path:
-        plugin_log('Settings could not be saved: config directory unavailable.')
-        return False
-    folder = os.path.dirname(path)
-    temp_path = path + '.tmp'
-    try:
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        with open(temp_path, 'w') as output:
-            json.dump(settings_data(), output, indent=2, sort_keys=True)
-        os.replace(temp_path, path)
-        return True
-    except (OSError, IOError, ValueError, TypeError) as error:
-        plugin_log('Settings save error: %s' % error)
-        return False
-
-
 def normalize_rules(data):
     if not isinstance(data, dict):
         raise ValueError('rules must be an object')
@@ -503,222 +824,170 @@ def normalize_rules(data):
     return clean_order, clean_enabled
 
 
-def load_settings():
+def show_settings(data):
     global category_order, enabled_categories
     global storage_category_order, storage_enabled_categories
-    path = config_path()
-    migration = False
-    if not path:
-        return
-    source_path = path
-    if not os.path.isfile(source_path):
-        old_path = legacy_config_path()
-        if not old_path or not os.path.isfile(old_path):
-            return
-        source_path = old_path
-        migration = True
     try:
-        with open(source_path, 'r') as source:
-            data = json.load(source)
-        if 'inventory_rules' in data:
-            category_order, enabled_categories = normalize_rules(data.get('inventory_rules'))
-            storage_category_order, storage_enabled_categories = normalize_rules(
-                data.get('storage_rules', data.get('inventory_rules')))
-        else:
-            category_order, enabled_categories = normalize_rules(data)
-            storage_category_order = list(category_order)
-            storage_enabled_categories = dict(enabled_categories)
-            migration = True
-        if migration and save_settings():
-            plugin_log('Existing sorting rules migrated to the production configuration.')
-    except (OSError, IOError, ValueError, TypeError) as error:
+        rules = data.get('inventory_rules', data)
+        category_order, enabled_categories = normalize_rules(rules)
+        storage_category_order, storage_enabled_categories = normalize_rules(
+            data.get('storage_rules', rules))
+    except (ValueError, TypeError) as error:
         category_order = list(DEFAULT_CATEGORY_ORDER)
         enabled_categories = dict((name, True) for name in DEFAULT_CATEGORY_ORDER)
         storage_category_order = list(DEFAULT_CATEGORY_ORDER)
         storage_enabled_categories = dict((name, True) for name in DEFAULT_CATEGORY_ORDER)
         plugin_log('Invalid settings ignored: %s' % error)
+    refresh_category_list()
+    refresh_storage_category_list()
+    invalidate_preview()
+    invalidate_storage_preview()
 
 
 def status_html(text, color):
-    return fixed_width_text('<font color="%s"><b>%s</b></font>' % (color, text), 205)
+    return fixed_width_text('<font color="%s"><b>%s</b></font>' % (color, text), 250)
 
 
 gui = QtBind.init(__name__, pName)
-QtBind.createLabel(gui, '<font color="%s" size="4"><b>FInventoryManager</b></font>' % COLOR_PRIMARY, 12, 6)
-QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 205, 12)
-btn_dashboard_page = QtBind.createButton(gui, 'show_dashboard_page', 'Dashboard', 270, 6)
-btn_rules_page = QtBind.createButton(gui, 'show_rules_page', 'Inventory', 350, 6)
-btn_storage_page = QtBind.createButton(gui, 'show_storage_page', 'Storage', 420, 6)
-QtBind.createLabel(gui, u'<font color="%s"><b>\u269c Made By Silkbot</b></font>' % COLOR_PRIMARY, 580, 11)
-QtBind.createLineEdit(gui, '', 12, 30, 716, 1)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
+btn_dashboard_page = QtBind.createButton(gui, 'show_dashboard_page', 'Dashboard', 220, 8)
+btn_rules_page = QtBind.createButton(gui, 'show_rules_page', 'Inventory', 315, 8)
+btn_storage_page = QtBind.createButton(gui, 'show_storage_page', 'Storage', 410, 8)
 
-lbl_dashboard_section = QtBind.createLabel(
-    gui, '<font color="%s"><b>QUICK SORT DASHBOARD</b></font>' % COLOR_PRIMARY, 12, 48)
+lbl_dashboard_section = QtBind.createLabel(gui, '<b>QUICK SORT DASHBOARD</b>', 10, 48)
 lbl_dashboard_help = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">One click refreshes, plans, and safely executes. Open personal storage before Storage Quick Sort.</font>' %
-                          COLOR_MUTED, 700), 12, 70)
-lbl_dash_inventory_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>INVENTORY</b></font>' % COLOR_PRIMARY, 55, 112)
-lbl_dash_inventory_status = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s"><b>Ready</b></font>' % COLOR_SUCCESS, 275), 55, 140)
-btn_quick_inventory = QtBind.createButton(
-    gui, 'quick_sort_inventory_clicked', 'Quick Sort Inventory', 55, 178)
-btn_open_inventory = QtBind.createButton(
-    gui, 'show_rules_page', 'Inventory Details', 190, 178)
-line_dashboard = QtBind.createLineEdit(gui, '', 364, 105, 1, 125)
-lbl_dash_storage_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>PERSONAL STORAGE</b></font>' % COLOR_PRIMARY, 405, 112)
-lbl_dash_storage_status = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s"><b>Open storage first</b></font>' % COLOR_WARNING, 275),
-    405, 140)
-btn_quick_storage = QtBind.createButton(
-    gui, 'quick_sort_storage_clicked', 'Quick Sort Storage', 405, 178)
-btn_open_storage = QtBind.createButton(
-    gui, 'show_storage_page', 'Storage Details', 535, 178)
-lbl_dashboard_last = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">Last result: Ready</font>' % COLOR_MUTED, 680),
-    30, 250)
+    gui, 'One click refreshes, plans, and safely executes. Open personal storage before Storage Quick Sort.', 10, 74)
+lbl_dash_inventory_title = QtBind.createLabel(gui, '<b>INVENTORY</b>', 10, 116)
+lbl_dash_inventory_status = QtBind.createLabel(gui, 'Ready', 10, 142, 340, 2)
+btn_quick_inventory = QtBind.createButton(gui, 'quick_sort_inventory_clicked', 'Quick Sort Inventory', 10, 186)
+btn_open_inventory = QtBind.createButton(gui, 'show_rules_page', 'Inventory Details', 130, 186)
+line_dashboard = QtBind.createLineEdit(gui, '', 375, 116, 1, 100)
+lbl_dash_storage_title = QtBind.createLabel(gui, '<b>PERSONAL STORAGE</b>', 400, 116)
+lbl_dash_storage_status = QtBind.createLabel(gui, 'Open storage first', 400, 142, 340, 2)
+btn_quick_storage = QtBind.createButton(gui, 'quick_sort_storage_clicked', 'Quick Sort Storage', 400, 186)
+btn_open_storage = QtBind.createButton(gui, 'show_storage_page', 'Storage Details', 520, 186)
+lbl_dashboard_last = QtBind.createLabel(gui, 'Last result: Ready', 10, 236, 740, 2)
 
-lbl_rules_section = QtBind.createLabel(
-    gui, '<font color="%s"><b>SORTING RULES</b></font>' % COLOR_PRIMARY, 12, 42)
-lst_categories = QtBind.createList(gui, 12, 62, 295, 155)
-btn_up = QtBind.createButton(gui, 'move_category_up', 'Move Up', 12, 225)
-btn_down = QtBind.createButton(gui, 'move_category_down', 'Move Down', 82, 225)
-btn_toggle = QtBind.createButton(gui, 'toggle_category', 'Enable / Disable', 167, 225)
-btn_reset = QtBind.createButton(gui, 'reset_categories', 'Reset Default', 12, 255)
-btn_save = QtBind.createButton(gui, 'save_categories_clicked', 'Save Rules', 105, 255)
+lbl_rules_section = QtBind.createLabel(gui, '<b>SORTING RULES</b>', 10, 48)
+lst_categories = QtBind.createList(gui, 10, 74, 340, 230)
+btn_up = QtBind.createButton(gui, 'move_category_up', 'Move Up', 10, 312)
+btn_down = QtBind.createButton(gui, 'move_category_down', 'Move Down', 95, 312)
+btn_toggle = QtBind.createButton(gui, 'toggle_category', 'Enable / Disable', 190, 312)
+btn_reset = QtBind.createButton(gui, 'reset_categories', 'Reset Default', 10, 342)
 
-line_columns = QtBind.createLineEdit(gui, '', 320, 42, 1, 245)
-lbl_status_section = QtBind.createLabel(
-    gui, '<font color="%s"><b>INVENTORY STATUS</b></font>' % COLOR_PRIMARY, 335, 42)
-lbl_items_title = QtBind.createLabel(gui, '<font color="%s"><b>Items:</b></font>' % COLOR_MUTED, 335, 68)
-lbl_items = QtBind.createLabel(gui, fixed_width_text('0 / 0', 205), 420, 68)
-lbl_state_title = QtBind.createLabel(gui, '<font color="%s"><b>State:</b></font>' % COLOR_MUTED, 335, 94)
-lbl_state = QtBind.createLabel(gui, status_html('Ready', COLOR_SUCCESS), 420, 94)
-lbl_planned_title = QtBind.createLabel(gui, '<font color="%s"><b>Planned:</b></font>' % COLOR_MUTED, 335, 120)
-lbl_planned = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 120)
-lbl_completed_title = QtBind.createLabel(gui, '<font color="%s"><b>Completed:</b></font>' % COLOR_MUTED, 335, 146)
-lbl_completed = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 146)
-lbl_current_title = QtBind.createLabel(gui, '<font color="%s"><b>Current:</b></font>' % COLOR_MUTED, 335, 172)
-lbl_current = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 172)
-lbl_requested_title = QtBind.createLabel(gui, '<font color="%s"><b>Requested:</b></font>' % COLOR_MUTED, 335, 198)
-lbl_requested = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 198)
-lbl_applied_title = QtBind.createLabel(gui, '<font color="%s"><b>Applied:</b></font>' % COLOR_MUTED, 335, 224)
-lbl_applied = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 224)
-lbl_response_title = QtBind.createLabel(gui, '<font color="%s"><b>Last response:</b></font>' % COLOR_MUTED, 335, 250)
-lbl_response = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 250)
+line_columns = QtBind.createLineEdit(gui, '', 375, 48, 1, 316)
+lbl_status_section = QtBind.createLabel(gui, '<b>INVENTORY STATUS</b>', 400, 48)
+lbl_items_title = QtBind.createLabel(gui, 'Items:', 400, 76)
+lbl_items = QtBind.createLabel(gui, fixed_width_text('0 / 0', 250), 510, 76)
+lbl_state_title = QtBind.createLabel(gui, 'State:', 400, 102)
+lbl_state = QtBind.createLabel(gui, 'Ready', 510, 102, 250, 2)
+lbl_planned_title = QtBind.createLabel(gui, 'Planned:', 400, 142)
+lbl_planned = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 142)
+lbl_completed_title = QtBind.createLabel(gui, 'Completed:', 400, 168)
+lbl_completed = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 168)
+lbl_current_title = QtBind.createLabel(gui, 'Current:', 400, 194)
+lbl_current = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 194)
+lbl_requested_title = QtBind.createLabel(gui, 'Requested:', 400, 220)
+lbl_requested = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 220)
+lbl_applied_title = QtBind.createLabel(gui, 'Applied:', 400, 246)
+lbl_applied = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 246)
+lbl_response_title = QtBind.createLabel(gui, 'Last response:', 400, 272)
+lbl_response = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 272)
+btn_refresh = QtBind.createButton(gui, 'refresh_clicked', 'Refresh', 400, 312)
+btn_preview = QtBind.createButton(gui, 'preview_clicked', 'Preview Sort', 485, 312)
 
-btn_refresh = QtBind.createButton(gui, 'refresh_clicked', 'Refresh', 335, 278)
-btn_preview = QtBind.createButton(gui, 'preview_clicked', 'Preview Sort', 400, 278)
-btn_sort = QtBind.createButton(gui, 'sort_clicked', 'Start Sort', 12, 265)
-btn_cancel = QtBind.createButton(gui, 'cancel_clicked', 'Cancel', 90, 265)
+lbl_preview_section = QtBind.createLabel(gui, '<b>PREVIEW / UNCLASSIFIED ITEMS</b>', 10, 48)
+lbl_preview_help = QtBind.createLabel(gui, 'Preview sends no packets. Review changes before starting.', 10, 72)
+lst_preview = QtBind.createList(gui, 10, 98, 750, 275)
+btn_sort = QtBind.createButton(gui, 'sort_clicked', 'Start Sort', 10, 383)
+btn_cancel = QtBind.createButton(gui, 'cancel_clicked', 'Cancel', 95, 383)
 
-lbl_preview_section = QtBind.createLabel(
-    gui, '<font color="%s"><b>PREVIEW / UNCLASSIFIED ITEMS</b></font>' % COLOR_PRIMARY, 12, 42)
-lbl_preview_help = QtBind.createLabel(
-    gui, '<font color="%s">Preview sends no packets. Review changes before starting.</font>' % COLOR_MUTED, 12, 62)
-lst_preview = QtBind.createList(gui, 12, 82, 716, 170)
+lbl_storage_rules = QtBind.createLabel(gui, '<b>STORAGE RULES</b>', 10, 48)
+lst_storage_categories = QtBind.createList(gui, 10, 74, 340, 230)
+btn_storage_up = QtBind.createButton(gui, 'storage_move_up', 'Up', 10, 312)
+btn_storage_down = QtBind.createButton(gui, 'storage_move_down', 'Down', 95, 312)
+btn_storage_toggle = QtBind.createButton(gui, 'storage_toggle_category', 'Enable / Disable', 190, 312)
+btn_storage_reset = QtBind.createButton(gui, 'storage_reset_categories', 'Reset', 10, 342)
 
-btn_storage_refresh = QtBind.createButton(gui, 'storage_refresh_clicked', 'Refresh', 12, 90)
-btn_storage_preview = QtBind.createButton(gui, 'storage_preview_clicked', 'Preview Sort', 115, 90)
-btn_storage_start = QtBind.createButton(gui, 'storage_sort_clicked', 'Start Sort', 250, 90)
-btn_storage_cancel_sort = QtBind.createButton(gui, 'storage_cancel_clicked', 'Cancel', 335, 90)
+line_storage_columns = QtBind.createLineEdit(gui, '', 375, 48, 1, 316)
+lbl_storage_status_section = QtBind.createLabel(gui, '<b>PERSONAL STORAGE STATUS</b>', 400, 48)
+lbl_storage_count_title = QtBind.createLabel(gui, 'Items:', 400, 76)
+lbl_storage_count = QtBind.createLabel(gui, fixed_width_text('0 / 0', 250), 510, 76)
+lbl_storage_detail_state_title = QtBind.createLabel(gui, 'State:', 400, 102)
+lbl_storage_detail_state = QtBind.createLabel(gui, 'Open storage first', 510, 102, 250, 2)
+lbl_storage_planned_title = QtBind.createLabel(gui, 'Planned:', 400, 142)
+lbl_storage_planned = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 142)
+lbl_storage_completed_title = QtBind.createLabel(gui, 'Completed:', 400, 168)
+lbl_storage_completed = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 168)
+lbl_storage_current_title = QtBind.createLabel(gui, 'Current:', 400, 194)
+lbl_storage_current = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 194)
+lbl_storage_requested_title = QtBind.createLabel(gui, 'Requested:', 400, 220)
+lbl_storage_requested = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 220)
+lbl_storage_applied_title = QtBind.createLabel(gui, 'Applied:', 400, 246)
+lbl_storage_applied = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 246)
+lbl_storage_response_title = QtBind.createLabel(gui, 'Last response:', 400, 272)
+lbl_storage_response = QtBind.createLabel(gui, fixed_width_text('-', 250), 510, 272)
+btn_storage_refresh = QtBind.createButton(gui, 'storage_refresh_clicked', 'Refresh', 400, 312)
+btn_storage_preview = QtBind.createButton(gui, 'storage_preview_clicked', 'Preview Sort', 485, 312)
 
-lbl_storage_rules = QtBind.createLabel(
-    gui, '<font color="%s"><b>STORAGE RULES</b></font>' % COLOR_PRIMARY, 12, 125)
-lst_storage_categories = QtBind.createList(gui, 12, 145, 295, 155)
-btn_storage_up = QtBind.createButton(gui, 'storage_move_up', 'Up', 12, 258)
-btn_storage_down = QtBind.createButton(gui, 'storage_move_down', 'Down', 52, 258)
-btn_storage_toggle = QtBind.createButton(gui, 'storage_toggle_category', 'Enable / Disable', 102, 258)
-btn_storage_reset = QtBind.createButton(gui, 'storage_reset_categories', 'Reset', 12, 288)
-btn_storage_save = QtBind.createButton(gui, 'storage_save_rules', 'Save', 65, 288)
-
-lbl_storage_items = QtBind.createLabel(
-    gui, '<font color="%s"><b>STORAGE ITEMS / PREVIEW</b></font>' % COLOR_PRIMARY, 285, 125)
-lst_storage_items = QtBind.createList(gui, 285, 145, 716, 170)
-lbl_storage_lock = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">Preview first, or use Quick Sort from Dashboard.</font>' %
-                          COLOR_MUTED, 430), 285, 296)
-
-line_storage_columns = QtBind.createLineEdit(gui, '', 320, 42, 1, 245)
-lbl_storage_status_section = QtBind.createLabel(
-    gui, '<font color="%s"><b>PERSONAL STORAGE STATUS</b></font>' % COLOR_PRIMARY, 335, 42)
-lbl_storage_count_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Items:</b></font>' % COLOR_MUTED, 335, 68)
-lbl_storage_count = QtBind.createLabel(gui, fixed_width_text('0 / 0', 205), 420, 68)
-lbl_storage_detail_state_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>State:</b></font>' % COLOR_MUTED, 335, 94)
-lbl_storage_detail_state = QtBind.createLabel(
-    gui, status_html('Open storage first', COLOR_WARNING), 420, 94)
-lbl_storage_planned_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Planned:</b></font>' % COLOR_MUTED, 335, 120)
-lbl_storage_planned = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 120)
-lbl_storage_completed_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Completed:</b></font>' % COLOR_MUTED, 335, 146)
-lbl_storage_completed = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 146)
-lbl_storage_current_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Current:</b></font>' % COLOR_MUTED, 335, 172)
-lbl_storage_current = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 172)
-lbl_storage_requested_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Requested:</b></font>' % COLOR_MUTED, 335, 198)
-lbl_storage_requested = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 198)
-lbl_storage_applied_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Applied:</b></font>' % COLOR_MUTED, 335, 224)
-lbl_storage_applied = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 224)
-lbl_storage_response_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>Last response:</b></font>' % COLOR_MUTED, 335, 250)
-lbl_storage_response = QtBind.createLabel(gui, fixed_width_text('-', 205), 420, 250)
+lbl_storage_items = QtBind.createLabel(gui, '<b>STORAGE ITEMS / PREVIEW</b>', 10, 48)
+lbl_storage_lock = QtBind.createLabel(gui, 'Preview first, or use Quick Sort from Dashboard.', 10, 72, 740, 1)
+lst_storage_items = QtBind.createList(gui, 10, 98, 750, 275)
+btn_storage_start = QtBind.createButton(gui, 'storage_sort_clicked', 'Start Sort', 10, 383)
+btn_storage_cancel_sort = QtBind.createButton(gui, 'storage_cancel_clicked', 'Cancel', 95, 383)
 
 RULES_PAGE_WIDGETS = (
-    (lbl_rules_section, 12, 42), (lst_categories, 12, 62),
-    (btn_up, 12, 225), (btn_down, 82, 225), (btn_toggle, 167, 225),
-    (btn_reset, 12, 255), (btn_save, 105, 255), (line_columns, 320, 42),
-    (lbl_status_section, 335, 42), (lbl_items_title, 335, 68), (lbl_items, 420, 68),
-    (lbl_state_title, 335, 94), (lbl_state, 420, 94),
-    (lbl_planned_title, 335, 120), (lbl_planned, 420, 120),
-    (lbl_completed_title, 335, 146), (lbl_completed, 420, 146),
-    (lbl_current_title, 335, 172), (lbl_current, 420, 172),
-    (lbl_requested_title, 335, 198), (lbl_requested, 420, 198),
-    (lbl_applied_title, 335, 224), (lbl_applied, 420, 224),
-    (lbl_response_title, 335, 250), (lbl_response, 420, 250),
-    (btn_refresh, 335, 278), (btn_preview, 400, 278)
+    (lbl_rules_section, 10, 48), (lst_categories, 10, 74),
+    (btn_up, 10, 312), (btn_down, 95, 312), (btn_toggle, 190, 312),
+    (btn_reset, 10, 342), (line_columns, 375, 48),
+    (lbl_status_section, 400, 48), (lbl_items_title, 400, 76), (lbl_items, 510, 76),
+    (lbl_state_title, 400, 102), (lbl_state, 510, 102),
+    (lbl_planned_title, 400, 142), (lbl_planned, 510, 142),
+    (lbl_completed_title, 400, 168), (lbl_completed, 510, 168),
+    (lbl_current_title, 400, 194), (lbl_current, 510, 194),
+    (lbl_requested_title, 400, 220), (lbl_requested, 510, 220),
+    (lbl_applied_title, 400, 246), (lbl_applied, 510, 246),
+    (lbl_response_title, 400, 272), (lbl_response, 510, 272),
+    (btn_refresh, 400, 312), (btn_preview, 485, 312)
 )
 
 DASHBOARD_PAGE_WIDGETS = (
-    (lbl_dashboard_section, 12, 48), (lbl_dashboard_help, 12, 70),
-    (lbl_dash_inventory_title, 55, 112), (lbl_dash_inventory_status, 55, 140),
-    (btn_quick_inventory, 55, 178), (btn_open_inventory, 190, 178),
-    (line_dashboard, 364, 105), (lbl_dash_storage_title, 405, 112),
-    (lbl_dash_storage_status, 405, 140), (btn_quick_storage, 405, 178),
-    (btn_open_storage, 535, 178), (lbl_dashboard_last, 30, 250)
+    (lbl_dashboard_section, 10, 48), (lbl_dashboard_help, 10, 74),
+    (lbl_dash_inventory_title, 10, 116), (lbl_dash_inventory_status, 10, 142),
+    (btn_quick_inventory, 10, 186), (btn_open_inventory, 130, 186),
+    (line_dashboard, 375, 116), (lbl_dash_storage_title, 400, 116),
+    (lbl_dash_storage_status, 400, 142), (btn_quick_storage, 400, 186),
+    (btn_open_storage, 520, 186), (lbl_dashboard_last, 10, 236)
 )
 
 PREVIEW_PAGE_WIDGETS = (
-    (lbl_preview_section, 12, 42), (lbl_preview_help, 12, 62),
-    (lst_preview, 12, 82), (btn_sort, 12, 265), (btn_cancel, 90, 265)
+    (lbl_preview_section, 10, 48), (lbl_preview_help, 10, 72),
+    (lst_preview, 10, 98), (btn_sort, 10, 383), (btn_cancel, 95, 383)
 )
 
 STORAGE_PAGE_WIDGETS = (
-    (lbl_storage_rules, 12, 42), (lst_storage_categories, 12, 62),
-    (btn_storage_up, 12, 225), (btn_storage_down, 82, 225),
-    (btn_storage_toggle, 167, 225), (btn_storage_reset, 12, 255),
-    (btn_storage_save, 105, 255), (line_storage_columns, 320, 42),
-    (lbl_storage_status_section, 335, 42),
-    (lbl_storage_count_title, 335, 68), (lbl_storage_count, 420, 68),
-    (lbl_storage_detail_state_title, 335, 94), (lbl_storage_detail_state, 420, 94),
-    (lbl_storage_planned_title, 335, 120), (lbl_storage_planned, 420, 120),
-    (lbl_storage_completed_title, 335, 146), (lbl_storage_completed, 420, 146),
-    (lbl_storage_current_title, 335, 172), (lbl_storage_current, 420, 172),
-    (lbl_storage_requested_title, 335, 198), (lbl_storage_requested, 420, 198),
-    (lbl_storage_applied_title, 335, 224), (lbl_storage_applied, 420, 224),
-    (lbl_storage_response_title, 335, 250), (lbl_storage_response, 420, 250),
-    (btn_storage_refresh, 335, 278), (btn_storage_preview, 440, 278)
+    (lbl_storage_rules, 10, 48), (lst_storage_categories, 10, 74),
+    (btn_storage_up, 10, 312), (btn_storage_down, 95, 312),
+    (btn_storage_toggle, 190, 312), (btn_storage_reset, 10, 342),
+    (line_storage_columns, 375, 48),
+    (lbl_storage_status_section, 400, 48),
+    (lbl_storage_count_title, 400, 76), (lbl_storage_count, 510, 76),
+    (lbl_storage_detail_state_title, 400, 102), (lbl_storage_detail_state, 510, 102),
+    (lbl_storage_planned_title, 400, 142), (lbl_storage_planned, 510, 142),
+    (lbl_storage_completed_title, 400, 168), (lbl_storage_completed, 510, 168),
+    (lbl_storage_current_title, 400, 194), (lbl_storage_current, 510, 194),
+    (lbl_storage_requested_title, 400, 220), (lbl_storage_requested, 510, 220),
+    (lbl_storage_applied_title, 400, 246), (lbl_storage_applied, 510, 246),
+    (lbl_storage_response_title, 400, 272), (lbl_storage_response, 510, 272),
+    (btn_storage_refresh, 400, 312), (btn_storage_preview, 485, 312)
 )
 
 STORAGE_PREVIEW_PAGE_WIDGETS = (
-    (lbl_storage_items, 12, 42), (lbl_storage_lock, 12, 62),
-    (lst_storage_items, 12, 82), (btn_storage_start, 12, 265),
-    (btn_storage_cancel_sort, 90, 265)
+    (lbl_storage_items, 10, 48), (lbl_storage_lock, 10, 72),
+    (lst_storage_items, 10, 98), (btn_storage_start, 10, 383),
+    (btn_storage_cancel_sort, 95, 383)
 )
 
 def move_page(widgets, visible):
@@ -793,7 +1062,7 @@ def set_state(new_state, message=None, color=None):
     QtBind.setText(gui, lbl_state, status_html(message, color))
     QtBind.setText(gui, lbl_dash_inventory_status,
                    fixed_width_text('<font color="%s"><b>%s</b></font>' %
-                                    (color, message), 275))
+                                    (color, message), 340))
     busy = new_state in (STATE_PREPARING, STATE_SORTING, STATE_WAITING_RESPONSE,
                          STATE_WAITING_SNAPSHOT, STATE_VERIFYING, STATE_REPLANNING)
     QtBind.setEnabled(gui, btn_sort, new_state == STATE_PREVIEW_READY)
@@ -824,7 +1093,7 @@ def invalidate_preview():
     preview_plan = []
     if state == STATE_PREVIEW_READY:
         set_state(STATE_IDLE, 'Ready', COLOR_SUCCESS)
-    QtBind.setText(gui, lbl_planned, fixed_width_text('-', 205))
+    QtBind.setText(gui, lbl_planned, fixed_width_text('-', 250))
 
 
 def move_category_up():
@@ -863,11 +1132,6 @@ def reset_categories():
     invalidate_preview()
 
 
-def save_categories_clicked():
-    if save_settings():
-        plugin_log('Sorting rules saved.')
-
-
 def storage_log(message):
     log('[%s][Storage] %s' % (pName, message))
 
@@ -878,7 +1142,7 @@ def set_storage_state(new_state, message, color):
     QtBind.setText(gui, lbl_storage_detail_state, status_html(message, color))
     QtBind.setText(gui, lbl_dash_storage_status,
                    fixed_width_text('<font color="%s"><b>%s</b></font>' %
-                                    (color, message), 275))
+                                    (color, message), 340))
     busy = storage_pending is not None
     QtBind.setEnabled(gui, btn_storage_start,
                       not busy and storage_preview_snapshot is not None)
@@ -891,11 +1155,11 @@ def set_storage_state(new_state, message, color):
 
 def update_storage_status(snapshot):
     if snapshot is None:
-        QtBind.setText(gui, lbl_storage_count, fixed_width_text('Unavailable', 205))
+        QtBind.setText(gui, lbl_storage_count, fixed_width_text('Unavailable', 250))
         return
     occupied = sum(1 for item in snapshot.items if item is not None)
     QtBind.setText(gui, lbl_storage_count,
-                   fixed_width_text('%d / %d' % (occupied, len(snapshot.items)), 205))
+                   fixed_width_text('%d / %d' % (occupied, len(snapshot.items)), 250))
 
 
 def refresh_storage_category_list():
@@ -953,11 +1217,6 @@ def storage_reset_categories():
     storage_enabled_categories = dict((name, True) for name in DEFAULT_CATEGORY_ORDER)
     refresh_storage_category_list()
     invalidate_storage_preview()
-
-
-def storage_save_rules():
-    if save_settings():
-        storage_log('Storage sorting rules saved.')
 
 
 def render_storage_items(snapshot):
@@ -1030,12 +1289,12 @@ def storage_preview_clicked():
                       (len(operations) - 35))
     set_storage_state(STORAGE_SNAPSHOT_AVAILABLE,
                       'Preview ready: %d operation(s).' % len(operations), COLOR_SUCCESS)
-    QtBind.setText(gui, lbl_storage_planned, fixed_width_text(str(len(operations)), 205))
-    QtBind.setText(gui, lbl_storage_completed, fixed_width_text('0', 205))
-    QtBind.setText(gui, lbl_storage_current, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_storage_requested, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_storage_applied, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_storage_response, fixed_width_text('-', 205))
+    QtBind.setText(gui, lbl_storage_planned, fixed_width_text(str(len(operations)), 250))
+    QtBind.setText(gui, lbl_storage_completed, fixed_width_text('0', 250))
+    QtBind.setText(gui, lbl_storage_current, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_storage_requested, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_storage_applied, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_storage_response, fixed_width_text('-', 250))
     storage_log('Storage preview created: %d operation(s), zero packets sent.' %
                 len(operations))
     show_storage_preview_page()
@@ -1195,14 +1454,14 @@ def storage_send_next_operation(snapshot, operation):
                       operation.source, operation.destination), COLOR_WARNING)
     QtBind.setText(gui, lbl_storage_current,
                    fixed_width_text('%d -> %d' %
-                                    (operation.source, operation.destination), 205))
+                                    (operation.source, operation.destination), 250))
     QtBind.setText(gui, lbl_storage_requested,
-                   fixed_width_text(str(operation.requested_quantity), 205))
-    QtBind.setText(gui, lbl_storage_applied, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_storage_response, fixed_width_text('Pending', 205))
+                   fixed_width_text(str(operation.requested_quantity), 250))
+    QtBind.setText(gui, lbl_storage_applied, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_storage_response, fixed_width_text('Pending', 250))
     QtBind.setText(gui, lbl_storage_completed,
                    fixed_width_text('%d / %d' %
-                                    (storage_completed_operations, storage_planned_total), 205))
+                                    (storage_completed_operations, storage_planned_total), 250))
     storage_log('Executing %d/%d: %s %d -> %d qty=%d' %
                 (storage_completed_operations + 1, storage_planned_total,
                  operation.kind, operation.source, operation.destination,
@@ -1264,7 +1523,7 @@ def poll_storage_injection():
         QtBind.setText(gui, lbl_storage_completed,
                        fixed_width_text('%d / %d' %
                                         (storage_completed_operations,
-                                         storage_planned_total), 205))
+                                         storage_planned_total), 250))
         storage_log('Snapshot verified for slots %d and %d (applied=%d).' %
                     (pending['source'], pending['destination'], applied))
         storage_replan_and_continue(current, bool(unexpected))
@@ -1275,11 +1534,11 @@ def poll_storage_injection():
 
 def update_inventory_status(snapshot):
     if snapshot is None:
-        QtBind.setText(gui, lbl_items, fixed_width_text('Unavailable', 205))
+        QtBind.setText(gui, lbl_items, fixed_width_text('Unavailable', 250))
         return
     usable = max(0, len(snapshot.items) - snapshot.bag_start)
     QtBind.setText(gui, lbl_items,
-                   fixed_width_text('%d / %d' % (snapshot.occupied_bag_count(), usable), 205))
+                   fixed_width_text('%d / %d' % (snapshot.occupied_bag_count(), usable), 250))
 
 
 def populate_preview(snapshot, desired, operations):
@@ -1355,12 +1614,12 @@ def preview_clicked():
     planned_total = len(operations)
     update_inventory_status(snapshot)
     populate_preview(snapshot, desired, operations)
-    QtBind.setText(gui, lbl_planned, fixed_width_text(str(len(operations)), 205))
-    QtBind.setText(gui, lbl_completed, fixed_width_text('0', 205))
-    QtBind.setText(gui, lbl_current, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_requested, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_applied, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_response, fixed_width_text('-', 205))
+    QtBind.setText(gui, lbl_planned, fixed_width_text(str(len(operations)), 250))
+    QtBind.setText(gui, lbl_completed, fixed_width_text('0', 250))
+    QtBind.setText(gui, lbl_current, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_requested, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_applied, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_response, fixed_width_text('-', 250))
     set_state(STATE_PREVIEW_READY, 'Preview ready', COLOR_SUCCESS)
     plugin_log('Sort preview created: %d operation(s).' % len(operations))
     show_preview_page()
@@ -1515,13 +1774,13 @@ def send_next_operation(snapshot, operation):
     }
     set_state(STATE_WAITING_RESPONSE, 'Waiting response', COLOR_WARNING)
     QtBind.setText(gui, lbl_current,
-                   fixed_width_text('%d -> %d' % (operation.source, operation.destination), 205))
+                   fixed_width_text('%d -> %d' % (operation.source, operation.destination), 250))
     QtBind.setText(gui, lbl_requested,
-                   fixed_width_text(str(operation.requested_quantity), 205))
-    QtBind.setText(gui, lbl_applied, fixed_width_text('-', 205))
-    QtBind.setText(gui, lbl_response, fixed_width_text('Pending', 205))
+                   fixed_width_text(str(operation.requested_quantity), 250))
+    QtBind.setText(gui, lbl_applied, fixed_width_text('-', 250))
+    QtBind.setText(gui, lbl_response, fixed_width_text('Pending', 250))
     QtBind.setText(gui, lbl_completed,
-                   fixed_width_text('%d / %d' % (completed_operations, planned_total), 205))
+                   fixed_width_text('%d / %d' % (completed_operations, planned_total), 250))
     plugin_log('Executing %d/%d: %d -> %d qty=%d' %
                (completed_operations + 1, planned_total, operation.source,
                 operation.destination, operation.requested_quantity))
@@ -1596,8 +1855,8 @@ def handle_joymax(opcode, data):
         pending_storage['response_at'] = time.time()
         pending_storage['response'] = decoded_storage
         QtBind.setText(gui, lbl_storage_applied,
-                       fixed_width_text(str(decoded_storage['applied_quantity']), 205))
-        QtBind.setText(gui, lbl_storage_response, fixed_width_text('Success', 205))
+                       fixed_width_text(str(decoded_storage['applied_quantity']), 250))
+        QtBind.setText(gui, lbl_storage_response, fixed_width_text('Success', 250))
         message = 'B034 success: requested=%d applied=%d.' % (
             pending_storage['quantity'], decoded_storage['applied_quantity'])
         storage_log(message)
@@ -1620,7 +1879,7 @@ def handle_joymax(opcode, data):
         fail_run('Unsupported B034 response: %s' % ' '.join('%02X' % b for b in bytearray(data)))
         return True
     if not decoded['success']:
-        QtBind.setText(gui, lbl_response, fixed_width_text('Rejected', 205))
+        QtBind.setText(gui, lbl_response, fixed_width_text('Rejected', 250))
         fail_run('B034 rejected inventory operation.')
         return True
     move = pending_operation['move']
@@ -1630,8 +1889,8 @@ def handle_joymax(opcode, data):
         return True
     pending_operation['response_at'] = time.time()
     pending_operation['response'] = decoded
-    QtBind.setText(gui, lbl_applied, fixed_width_text(str(decoded['applied_quantity']), 205))
-    QtBind.setText(gui, lbl_response, fixed_width_text('Success', 205))
+    QtBind.setText(gui, lbl_applied, fixed_width_text(str(decoded['applied_quantity']), 250))
+    QtBind.setText(gui, lbl_response, fixed_width_text('Success', 250))
     set_state(STATE_WAITING_SNAPSHOT, 'Waiting snapshot', COLOR_WARNING)
     plugin_log('B034 success: requested=%d applied=%d.' %
                (move.requested_quantity, decoded['applied_quantity']))
@@ -1661,7 +1920,7 @@ def verify_pending_snapshot(current):
         return
     completed_operations += 1
     QtBind.setText(gui, lbl_completed,
-                   fixed_width_text('%d / %d' % (completed_operations, planned_total), 205))
+                   fixed_width_text('%d / %d' % (completed_operations, planned_total), 250))
     plugin_log('Snapshot verified for slots %d and %d.' % (move.source, move.destination))
     if pending['response']['applied_quantity'] != move.requested_quantity:
         plugin_log('Partial server application detected; replanning from actual snapshot.')
@@ -1672,6 +1931,7 @@ def verify_pending_snapshot(current):
 
 def event_loop():
     global last_observed_fingerprint, last_inventory_change_time, last_snapshot
+    autosave.tick()
     poll_storage_injection()
     current = take_snapshot()
     if current is None:
@@ -1746,7 +2006,6 @@ def disconnected():
     set_state(STATE_IDLE, 'Disconnected', COLOR_MUTED)
 
 
-load_settings()
 refresh_category_list()
 refresh_storage_category_list()
 set_state(STATE_IDLE, 'Ready', COLOR_SUCCESS)
@@ -1754,7 +2013,142 @@ set_storage_state(STORAGE_UNKNOWN, 'Open personal storage, then refresh.', COLOR
 
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, settings_data, show_settings, shared=True, old=legacy_config_path())
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 lUDREQwjz6hU56VTgF9SmxEAlluW369SMgVqD73Id4py9-QpcH2sv1ATUv2m397EaHA8DrwvexIYtb3vMqwUog
+# silkbot-seal: k1 c9PHFqOmSiPf2boTRH9F5FMamHcm4N82x3u1ADiLUnd231rPS7HHuPkKibqwDlYZ3UuBWZA4Texl-ZWjP-1XZQ

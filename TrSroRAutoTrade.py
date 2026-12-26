@@ -1,16 +1,484 @@
 # Name: TrSroRAutoTrade
 # Description: Automatically starts and manages trade runs when the configured Specialty Goods Box target is reached.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FSroRAutoTrade' (FSroRAutoTrade.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# The old file for all characters (settings.json) is read while a character has none of its own.
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrSroRAutoTrade'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'Aktif training area yok': 'chưa có bãi',
+    'Karakter konumu hazir degil': 'chưa biết vị trí',
+    'API hatasi: {}': 'lỗi: {}',
+    'Bilinmiyor': 'chưa biết',
+    'Trade profili istendi; etkin profil dogrulanacak.': 'Đang đổi sang profile buôn.',
+    'START received; trade profile active.': 'Bắt đầu đi, đã đổi sang profile buôn.',
+    'Desteklenen script kodlamalariyla okunamadi: {}': 'File script bị lỗi chữ: {}',
+    'Kervan scripti: {}': 'Script đi buôn: {}',
+    'Telegram returned HTTP {}': 'Telegram báo lỗi {}',
+    'Telegram rejected the request': 'Telegram từ chối',
+    'Son gorulen yuk: {} kutu.': 'Lúc cuối còn {} hộp.',
+    'Job iteminin cikarilmasi hazirlaniyor.': 'Chuẩn bị cởi đồ nghề.',
+    'Iceride': 'đang ở trong bãi',
+    'Disarida': 'đang ở ngoài bãi',
+    'Telegram {} result: {}': 'Telegram ({}): {}',
+    'Status': 'Trạng thái',
+    'Main': 'Quay lại',
+    'Plugin enabled': 'Bật plugin',
+    'BOX CONTROL': 'HỘP HÀNG',
+    'Total boxes:': 'Số hộp đang có:',
+    'Trade target:': 'Đủ bao nhiêu thì đi:',
+    'Safety limit (<):': 'Bán xong còn dưới:',
+    'Action delay:': 'Giãn cách thao tác:',
+    'Check Boxes': 'Đếm hộp',
+    'JOB ITEM': 'ĐỒ NGHỀ',
+    'Refresh Job Items': 'Làm mới',
+    'Keep job item equipped while grinding': 'Vẫn mặc đồ nghề khi train',
+    'Required script commands:': 'Script bắt buộc phải có 2 lệnh:',
+    'After trade: FSroRAutoTrade_settled': 'Sau khi bán hàng: FSroRAutoTrade_settled',
+    'Script end: FSroRAutoTrade_complete': 'Cuối script: FSroRAutoTrade_complete',
+    'TRADE SCRIPT': 'SCRIPT ĐI BUÔN',
+    'Refresh Scripts': 'Làm mới',
+    'Start Trade Manually': 'Đi buôn ngay',
+    'Abort Local': 'Dừng',
+    'Re-arm This Client': 'Cho chạy lại',
+    'LIVE STATUS': 'TÌNH TRẠNG',
+    'State:': 'Trạng thái:',
+    'Training Area:': 'Bãi huấn luyện:',
+    'Party synchronized trade': 'Cả tổ đội cùng đi buôn',
+    'This character is coordinator': 'Nhân vật này điều phối',
+    'Recover bot after trade errors': 'Lỗi thì tự về thành, train lại',
+    'Skip training area check': 'Không cần đang ở trong bãi',
+    'Coordinator:': 'Người điều phối:',
+    'Required members:': 'Thành viên cần có:',
+    'Farm Profile:': 'Profile train:',
+    'Trade Profile:': 'Profile buôn:',
+    'Profiles': 'Làm mới',
+    'CHECK interval:': 'Hỏi lại mỗi:',
+    'sec': 'giây',
+    'TELEGRAM NOTIFICATIONS': 'THÔNG BÁO QUA TELEGRAM',
+    'Bot token:': 'Token của bot:',
+    'Chat ID:': 'Chat ID:',
+    'NOTIFICATION TYPES': 'BÁO CHO TÔI KHI',
+    'Manual event:': 'Gửi thử loại:',
+    'Error / detail:': 'Nội dung lỗi:',
+    'Send Selected Test': 'Gửi thử',
+    'Trade started': 'Bắt đầu đi buôn',
+    'Delivery completed': 'Đã giao hàng',
+    'Trade completed': 'Đi buôn xong',
+    'Character died': 'Nhân vật chết',
+    'Transport died': 'Pet chở hàng chết',
+    'Disconnected': 'Mất kết nối',
+    'Plugin error': 'Plugin bị lỗi',
+    'Recovery started': 'Bắt đầu xử lý lỗi',
+    'Recovery succeeded': 'Xử lý lỗi xong',
+    'Recovery failed': 'Xử lý lỗi không được',
+    'Party sync started': 'Tổ đội bắt đầu đi cùng nhau',
+    'Party sync cancelled': 'Hủy đi cùng tổ đội',
+    'Event: {}': 'Việc: {}',
+    'Character: {}': 'Nhân vật: {}',
+    'Server: {}': 'Server: {}',
+    'State: {}': 'Trạng thái: {}',
+    'Error / detail: {}': 'Chi tiết: {}',
+    'Date and time: {}': 'Lúc: {}',
+    'None': 'không có',
+    'IDLE': 'ĐANG NGHỈ',
+    'RETURNING': 'ĐANG VỀ THÀNH',
+    'LEAVING_PARTY': 'ĐANG RỜI TỔ ĐỘI',
+    'EQUIPPING': 'ĐANG MẶC ĐỒ NGHỀ',
+    'RUNNING_TRADE': 'ĐANG ĐI BUÔN',
+    'UNEQUIPPING': 'ĐANG CỞI ĐỒ NGHỀ',
+    'WAITING_ACTION': 'ĐANG CHỜ',
+    'SETTLING_POUCH': 'ĐANG ĐẾM LẠI HÀNG',
+    'DEATH_RECOVERY': 'ĐANG XỬ LÝ KHI CHẾT',
+    'ERROR_RECOVERY': 'ĐANG XỬ LÝ LỖI',
+    'ERROR': 'LỖI',
+    '=== FSroRAutoTrade LIVE STATUS ===': '=== TÌNH TRẠNG ===',
+    'Plugin enabled : {}': 'Bật plugin: {}',
+    'State : {}': 'Trạng thái: {}',
+    'Cycle active : {}': 'Đang đi buôn: {}',
+    'Cycle armed : {}': 'Sẵn sàng cho chuyến kế: {}',
+    'Skip training check : {}': 'Không cần ở trong bãi: {}',
+    'Pending action : {}': 'Việc đang chờ: {}',
+    'Boxes / target : {} / {}': 'Số hộp / cần có: {} / {}',
+    'Safety limit : <{}': 'Bán xong còn dưới: {}',
+    'Action delay : {} ms': 'Giãn cách thao tác: {} ms',
+    'Training status : {}': 'Bãi huấn luyện: {}',
+    'Training streak : {}/3': 'Số lần thấy ở trong bãi: {}/3',
+    'Position region : {}': 'Region đang đứng: {}',
+    'Training region : {}': 'Region của bãi: {}',
+    'Distance / radius : {} / {}': 'Cách tâm bãi / bán kính: {} / {}',
+    'Selected job item : {}': 'Đồ nghề đã chọn: {}',
+    'Selected script : {}': 'Script đã chọn: {}',
+    'Sync enabled : {}': 'Đi cùng tổ đội: {}',
+    'CHECK interval : {} sec': 'Hỏi lại mỗi: {} giây',
+    'Error auto-recovery : {}': 'Tự xử lý lỗi: {}',
+    'Sync coordinator : {}': 'Người điều phối: {}',
+    'Sync phase / run : {} / {}': 'Bước đồng bộ / mã: {} / {}',
+    'READY / expected : {} / {}': 'Đã sẵn sàng / cần có: {} / {}',
+    'ACK / expected : {} / {}': 'Đã xác nhận / cần có: {} / {}',
+    'Farm / trade profile : {} / {}': 'Profile train / buôn: {} / {}',
+    'Trade settled received : {}': 'Đã nhận lệnh bán xong: {}',
+    'Trade complete received : {}': 'Đã nhận lệnh hết script: {}',
+    'Transport event pending : {}': 'Đang kiểm tra pet chở hàng: {}',
+    'Last transport load : {}': 'Hàng trên pet lần cuối: {}',
+    'Transport load seen : {}': 'Đã thấy hàng trên pet: {}',
+    'Transport delivered : {}': 'Pet đã giao hàng: {}',
+    'Automatic trigger blockers : {}': 'Vì sao chưa tự đi: {}',
+    'Last update : {}': 'Cập nhật lúc: {}',
+    'True': 'có',
+    'False': 'không',
+    'NONE - ready to trigger': 'không vướng gì, sẵn sàng đi',
+    '{}, {}': '{}, {}',
+    'Plugin disabled': 'plugin đang tắt',
+    'Error/recovery state': 'đang có lỗi',
+    'Cycle already active': 'đang đi buôn rồi',
+    'Training is not 3/3': 'chưa đứng yên trong bãi',
+    'Cycle is not armed': 'chưa sẵn sàng cho chuyến kế',
+    'Boxes below target': 'chưa đủ hộp',
+    'Invalid box/target value': 'số hộp nhập chưa đúng',
+    'Config klasoru hazirlaniyor...': 'Đang chuẩn bị thư mục...',
+    'Config klasoru olusturulamadi: {}': 'Không tạo được thư mục: {}',
+    'Kontrol bekleniyor.': 'Chưa kiểm tra.',
+    'Konum okunamadi: {}': 'Không đọc được vị trí: {}',
+    'Aktif training area yok.': 'Chưa có bãi huấn luyện.',
+    'Karakter konumu hazir degil.': 'Chưa biết vị trí nhân vật.',
+    'Training verisi gecersiz: {}': 'Dữ liệu bãi không đúng: {}',
+    'Gecersiz veri: {}': 'Dữ liệu không đúng: {}',
+    'Iceride {}m/{}m ({}/3)': 'Trong bãi {} m / {} m ({}/3)',
+    'Disarida {}m/{}m': 'Ngoài bãi {} m / {} m',
+    'Plugin pasif.': 'Plugin đang tắt.',
+    'Plugin aktif.': 'Đã bật plugin.',
+    '{} ({} ms bekleniyor)': '{} (chờ {} ms)',
+    '{} Otomatik hata kurtarma icin sehir dogrulaniyor.': '{} Đang chờ về thành để tự xử lý.',
+    'Training area 3/3 dogrulandi; hata sifirlandi ve kontrol yeniden basladi.': 'Đã trở lại bãi, bỏ qua lỗi cũ và kiểm tra tiếp.',
+    'Job pouch okunamadi: {}': 'Không đọc được túi hàng: {}',
+    'Job pouch verisi henuz hazir degil.': 'Chưa có thông tin túi hàng.',
+    'Transport kontrol edilemedi: {}': 'Không xem được pet chở hàng: {}',
+    'Transport yuku teslimat sonrasi bosaldi ({} -> 0).': 'Pet đã giao hết hàng ({} -> 0).',
+    'Transport event teleport kaynakli; yok sayildi.': 'Pet biến mất do dịch chuyển, bỏ qua.',
+    'Transport event region gecisi kaynakli; yok sayildi.': 'Pet biến mất do đổi vùng, bỏ qua.',
+    'Transport halen canli; olum eventi yok sayildi.': 'Pet vẫn còn sống, bỏ qua.',
+    'Trade teslimati isaretlendi; pet termination eventi yok sayildi.': 'Đã giao hàng, pet biến mất là bình thường.',
+    'Yuk teslim edilip transport kapatildi; event yok sayildi.': 'Đã giao hàng và cất pet, bỏ qua.',
+    'Transport olumu dogrulandi; son gorulen yuk {} kutu.': 'Pet chở hàng đã chết, lúc cuối còn {} hộp.',
+    'Transport eventi yuk snapshoti olmadigi icin yok sayildi.': 'Chưa từng thấy hàng trên pet, bỏ qua.',
+    'Transport eventi alindi (ID: {}); dogrulama bekleniyor.': 'Pet chở hàng biến mất (ID: {}), đang kiểm tra.',
+    '{} tam sayi olmali.': '{} phải là số.',
+    '{} en az {} olmali.': '{} ít nhất là {}.',
+    'Kervan hedefi': 'Số hộp cần có',
+    'Komut gecikmesi': 'Giãn cách thao tác',
+    'Guvenlik siniri': 'Số hộp còn lại',
+    'CHECK araligi': 'Thời gian hỏi lại',
+    'phBot profilleri okunamadi: {}': 'Không đọc được danh sách profile: {}',
+    'Profil yuklendi: {}': 'Đã nạp cài đặt: {}',
+    'Party sync mesaji hatasi: {}': 'Lỗi khi nhắn tổ đội: {}',
+    'Party sync mesaji gonderilemedi: {}': 'Không nhắn được cho tổ đội: {}',
+    '{} profili secilmedi.': 'Chưa chọn profile {}.',
+    '{} profili yuklenemedi: {}': 'Không đổi được sang profile {}: {}',
+    '{} profili dogrulanamadi: {}': 'Chưa đổi được sang profile {}: {}',
+    'Zaten aktif bir kervan islemi var.': 'Đang đi buôn rồi.',
+    'Kervan baslatmak icin once Plugin aktif secenegini acin.': 'Hãy tích Bật plugin trước.',
+    'Otomatik kervan icin karakter training area icinde olmali.': 'Nhân vật phải ở trong bãi huấn luyện.',
+    'Once kullanilacak job itemini secin.': 'Hãy chọn đồ nghề trước.',
+    'Once kervan scriptini secin.': 'Hãy chọn script đi buôn trước.',
+    'Secilen kervan scripti bulunamadi.': 'Không thấy script đã chọn.',
+    'Bot ve walking durduruldu; return scroll hazirlaniyor.': 'Đã dừng bot, chuẩn bị dùng cuộn về thành.',
+    'Return scroll kullaniliyor.': 'Đang dùng cuộn về thành.',
+    'Return scroll kullanilamadi veya bulunamadi.': 'Không dùng được cuộn về thành.',
+    'Return scroll hatasi: {}': 'Lỗi cuộn về thành: {}',
+    'Party bilgisi okunamadi: {}': 'Không đọc được tổ đội: {}',
+    'Sehre varildi; partyden cikiliyor.': 'Đã tới thành, đang rời tổ đội.',
+    'Sehre varildi; sonraki islem hazirlaniyor.': 'Đã tới thành, chuẩn bị bước kế.',
+    'Secilen job itemi envanterde bulunamadi.': 'Không thấy đồ nghề trong túi.',
+    'Job itemi zaten giyili; kervan scripti hazirlaniyor.': 'Đã mặc đồ nghề, chuẩn bị chạy script.',
+    'Job itemi giyiliyor: {}': 'Đang mặc đồ nghề: {}',
+    'Job itemi giyildi; kervan scripti hazirlaniyor.': 'Đã mặc đồ nghề, chuẩn bị chạy script.',
+    'Kervan scripti okunamadi: {}': 'Không đọc được script: {}',
+    'Kervan scripti bos.': 'Script trống.',
+    'Script sonunda FSroRAutoTrade_complete komutu bulunmuyor.': 'Cuối script thiếu lệnh FSroRAutoTrade_complete.',
+    'Trade komutundan sonra FSroRAutoTrade_settled komutu bulunmuyor.': 'Sau lệnh bán hàng thiếu FSroRAutoTrade_settled.',
+    'Kervan scripti baslatilamadi: {}': 'Không chạy được script: {}',
+    'phBot kervan scriptini baslatmayi reddetti.': 'Silkbot không chạy được script này.',
+    'Kervan scripti calisiyor: {}': 'Đang chạy script: {}',
+    'Tamamlama komutu alindi; karakterin sehirde oldugu dogrulaniyor.': 'Hết script, đang xem đã ở trong thành chưa.',
+    'Karakterin sehirde oldugu {} saniyede dogrulanamadi.': 'Sau {} giây vẫn chưa ở trong thành.',
+    'Sehir dogrulandi; teslim sonrasi job pouch guncellenmesi bekleniyor.': 'Đã ở trong thành, đang đếm lại hàng.',
+    'Kutu guvenlik siniri gecersiz.': 'Số hộp còn lại nhập chưa đúng.',
+    'Pouch sabitleniyor: {} kutu ({}/{}), gerekli: <{}': 'Đang đếm lại: còn {} hộp ({}/{}), cần dưới {}',
+    'Pouch dogrulandi: {} kutu kaldi.': 'Đã đếm xong: còn {} hộp.',
+    'Botun baslatilmasi hazirlaniyor.': 'Chuẩn bị Start Bot.',
+    'Teslim sonrasi job pouch {} saniyede okunamadi.': 'Sau {} giây vẫn chưa đọc được túi hàng.',
+    'Teslim sonrasi {} kutu kaldi; guvenli kosul <{} saglanmadi.': 'Bán xong còn {} hộp, phải dưới {}.',
+    'Job itemi icin bos envanter slotu kontrol ediliyor.': 'Đang tìm ô trống để cởi đồ nghề.',
+    "Bos envanter slotunun API'de gorunmesi bekleniyor.": 'Đang chờ có ô trống trong túi.',
+    'Job itemi envanter slotu {} konumuna cikariliyor.': 'Đang cởi đồ nghề vào ô {}.',
+    'Job itemi cikarildi; bot hazirlaniyor.': 'Đã cởi đồ nghề, chuẩn bị Start Bot.',
+    'Farm profiline donulemedi; bot guvenlik icin baslatilmadi.': 'Không trở lại được profile train, không Start Bot cho an toàn.',
+    'Farm profili istendi; etkin profil dogrulanacak.': 'Đang trở lại profile train.',
+    'Farm profili 5 saniye sonra dogrulanamadi; bot guvenlik icin baslatilmadi.': 'Sau 5 giây chưa trở lại được profile train, không Start Bot cho an toàn.',
+    'Trade profili 5 saniye sonra dogrulanamadi.': 'Sau 5 giây chưa đổi được sang profile buôn.',
+    'Farm profile request error: {}': 'Lỗi khi đổi profile train: {}',
+    'Farm profile verification error: {}': 'Lỗi khi xem profile train: {}',
+    'Trade profile request error: {}': 'Lỗi khi đổi profile buôn: {}',
+    'Trade profile verification error: {}': 'Lỗi khi xem profile buôn: {}',
+    'Bot baslatilamadi: {}': 'Không Start Bot được: {}',
+    'phBot botu baslatmayi reddetti.': 'Không Start Bot được.',
+    'Kervan tamamlandi; bot bir kez baslatildi.': 'Đi buôn xong, đã Start Bot.',
+    'Bot yeniden baslatildi.': 'Đã Start Bot lại.',
+    'Karakter sehirde dogrulandi ve bot baslatildi.': 'Nhân vật đã ở trong thành, đã Start Bot.',
+    'Sehirde yeniden dogma istegi gonderilemedi: {}': 'Không hồi sinh về thành được: {}',
+    'Sehirde yeniden dogma istegi gonderildi ({}/{}).': 'Đang hồi sinh về thành ({}/{}).',
+    'Teslimat komutu aktif kervan disinda yok sayildi.': 'Không đi buôn, bỏ qua lệnh bán xong.',
+    'Trade teslim edildi; bekleyen pet termination eventi yok sayildi.': 'Đã giao hàng, pet biến mất là bình thường.',
+    'Trade teslimat komutu alindi.': 'Đã bán hàng xong.',
+    'Tamamlama komutu aktif kervan disinda yok sayildi.': 'Không đi buôn, bỏ qua lệnh hết script.',
+    'Kervan tamamlama komutu alindi; sehir kontrol ediliyor.': 'Hết script, đang xem đã ở trong thành chưa.',
+    'Olum sonrasi teleport algilandi; sehir dogrulaniyor.': 'Đã hồi sinh, đang xem đã ở trong thành chưa.',
+    'Karakter oldu; sehirde yeniden dogma hazirlaniyor.': 'Nhân vật chết, chuẩn bị hồi sinh về thành.',
+    'Sehirde yeniden dogma hazirlaniyor.': 'Chuẩn bị hồi sinh về thành.',
+    'Olum sonrasi sehirde yeniden dogma baslatildi.': 'Đang hồi sinh về thành.',
+    'Kervan dongusu sirasinda baglanti kesildi; otomatik devam iptal edildi.': 'Mất kết nối khi đang đi buôn, không tự đi tiếp.',
+    'Aktif kervan veya sync sirasinda baglanti kesildi.': 'Mất kết nối khi đang đi buôn.',
+    'Plugin kapatildi/reload edildi; aktif kervan islemi durduruldu.': 'Plugin được tắt hoặc nạp lại, đã dừng đi buôn.',
+    'Specialty Goods Box toplam: {}': 'Tổng số hộp hàng: {}',
+    '{} job itemi bulundu.': 'Thấy {} đồ nghề.',
+    'OUTFIT/job itemi bulunamadi.': 'Không thấy đồ nghề trong túi.',
+    '{} script bulundu.': 'Thấy {} script.',
+    'Script bulunamadi: {}': 'Không có script nào trong: {}',
+    'Bekleyen komut bulunamadi.': 'Không có việc nào đang chờ.',
+    'Sehre donus zaman asimina ugradi.': 'Về thành quá lâu.',
+    'Partyden cikildi; job itemi hazirlaniyor.': 'Đã rời tổ đội, chuẩn bị mặc đồ nghề.',
+    'Partyden cikis zaman asimina ugradi.': 'Rời tổ đội quá lâu.',
+    'Job itemi giyme zaman asimina ugradi.': 'Mặc đồ nghề quá lâu.',
+    'Kervan scripti zaman asimina ugradi.': 'Script đi buôn chạy quá lâu.',
+    'Hata kurtarma: karakter {} saniyede canli ve sehirde dogrulanamadi.': 'Xử lý lỗi: sau {} giây nhân vật vẫn chưa ở trong thành.',
+    'Kurtarilabilir hata: karakter sehirde ve canli dogrulandi.': 'Nhân vật đã ở trong thành, xử lý lỗi tiếp.',
+    'Hata kurtarma tamamlandi; farm profili ve bot hazirlaniyor.': 'Xử lý lỗi xong, chuẩn bị Start Bot.',
+    'Hata kurtarma tamamlandi; job itemi kontrol ediliyor.': 'Xử lý lỗi xong, xem lại đồ nghề.',
+    'Olum sonrasi sehre donus {} saniyede tamamlanmadi.': 'Sau {} giây vẫn chưa về được thành.',
+    'Sehirde yeniden dogma basarisiz: {} deneme cevapsiz kaldi.': 'Hồi sinh về thành không được sau {} lần thử.',
+    'Karakter sehirde ve canli; kasilma duzeni hazirlaniyor.': 'Nhân vật đã ở trong thành, chuẩn bị train lại.',
+    'Olum sonrasi sehir dogrulandi; bot hazirlaniyor.': 'Đã về thành, chuẩn bị Start Bot.',
+    'Olum sonrasi sehir dogrulandi; job itemi kontrol ediliyor.': 'Đã về thành, xem lại đồ nghề.',
+    'Job itemi {} saniyede cikarilamadi; slot {} icin gonderilen tek tasima istegi tamamlanmadi.': 'Sau {} giây vẫn chưa cởi được đồ nghề vào ô {}.',
+    'Job itemi {} saniyede cikarilamadi; API bos envanter slotu gostermedi.': 'Sau {} giây vẫn chưa cởi được đồ nghề, túi không có ô trống.',
+    'Sync idle.': 'Chưa đi cùng tổ đội.',
+    'Coordinator name is empty': 'Chưa ghi tên người điều phối',
+    'Farm or trade profile is not selected': 'Chưa chọn profile train hoặc profile buôn',
+    'Farm and trade profiles must be different': 'Profile train và profile buôn phải khác nhau',
+    'Required members list is empty': 'Chưa ghi thành viên cần có',
+    'Required members must include coordinator': 'Danh sách thành viên phải có người điều phối',
+    'Waiting READY: {}/{}': 'Chờ sẵn sàng: {}/{}',
+    'START rejected locally: {}': 'Chưa đi được: {}',
+    'Trade profile could not be activated': 'Không đổi được sang profile buôn',
+    'Trade profile could not be verified after 5 seconds': 'Sau 5 giây chưa đổi được sang profile buôn',
+    'START received; trade profile active': 'Bắt đầu đi, đã đổi sang profile buôn',
+    'Coordinator timeout; waiting for a new CHECK.': 'Người điều phối không trả lời, đang chờ lượt mới.',
+    'Coordinator no longer ready: {}': 'Người điều phối chưa sẵn sàng: {}',
+    'All READY; waiting final ACK': 'Mọi người đã sẵn sàng, chờ xác nhận',
+    'Sync aborted before START: {}': 'Hủy trước khi đi: {}',
+    'Sync aborted: ACK timeout': 'Hủy: chờ xác nhận quá lâu',
+    'Sync aborted by coordinator: {}': 'Người điều phối đã hủy: {}',
+    'Trade completed; farm profile active.': 'Đi buôn xong, đã về profile train.',
+    'READY {}; coordinator command pending': 'Sẵn sàng ({} hộp), chờ người điều phối',
+    'WAIT: {}': 'Chưa sẵn sàng: {}',
+    '{} waiting: {}': '{} chưa sẵn sàng: {}',
+    'Waiting ACK: {}/{}': 'Chờ xác nhận: {}/{}',
+    'Sync failed: {}': 'Không đi cùng được: {}',
+    'Final ACK sent; START pending': 'Đã xác nhận, chờ lệnh đi',
+    'PREPARE rejected: {}': 'Chưa chuẩn bị được: {}',
+    'Disconnected; sync reset.': 'Mất kết nối, làm lại từ đầu.',
+    '{} phBot profiles found.': 'Thấy {} profile.',
+    'No phBot profiles found for this character.': 'Không thấy profile nào.',
+    'Party synchronization disabled.': 'Đã tắt đi cùng tổ đội.',
+    'Coordinator setting changed.': 'Đã đổi người điều phối.',
+    'Local operation aborted; Farm Profile restore failed.': 'Đã dừng, nhưng chưa về được profile train.',
+    'Local operation stopped, but Farm Profile could not be restored.': 'Đã dừng, nhưng chưa về được profile train.',
+    'Local operation aborted; this client is not armed.': 'Đã dừng. Bấm Cho chạy lại khi muốn tự đi tiếp.',
+    'Local operation aborted; use Re-arm This Client after fixing the issue.': 'Đã dừng. Bấm Cho chạy lại khi muốn tự đi tiếp.',
+    'Cannot re-arm while a local operation is active or not IDLE.': 'Đang có việc dở, chưa cho chạy lại được.',
+    'Cannot re-arm until the Farm Profile is restored.': 'Phải trở lại profile train trước.',
+    'Local client re-armed; waiting for synchronization.': 'Đã cho chạy lại, chờ tổ đội.',
+    'This client is re-armed and ready for normal synchronization checks.': 'Đã cho chạy lại, sẵn sàng tự đi.',
+    'Training area check skipped for automatic trade starts.': 'Tự đi buôn cả khi không ở trong bãi.',
+    'Training area check required for automatic trade starts.': 'Chỉ tự đi buôn khi đang ở trong bãi.',
+    'Ready': 'Sẵn sàng',
+    'Enter a valid Bot Token and Chat ID': 'Token hoặc Chat ID chưa đúng',
+    'Sending selected Telegram test...': 'Đang gửi thử...',
+    'Telegram SSL verification failed; compatibility retry started.': 'Kết nối Telegram bị từ chối chứng chỉ, đang thử cách khác.',
+    'Telegram notification skipped: invalid token or Chat ID.': 'Không gửi Telegram: token hoặc Chat ID chưa đúng.',
+    'Message sent with verified SSL': 'Đã gửi',
+    'Message sent using SSL compatibility mode': 'Đã gửi',
+    'Network error: {}': 'Lỗi mạng: {}',
+    'SSL compatibility retry failed: {}': 'Vẫn không gửi được: {}',
+    'Loaded - Made By Silkbot': 'Đã nạp',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import phBotChat
 import datetime
 import json
@@ -25,7 +493,7 @@ import webbrowser
 
 
 pName = 'FSroRAutoTrade'
-pVersion = '1.0'
+pVersion = '1.2'
 DISCORD_URL = ''
 CHAT_PARTY = 4
 SYNC_PROTOCOL = '#FRT'
@@ -95,7 +563,7 @@ respawn_attempts = 0
 last_respawn_request = 0.0
 last_box_count = None
 status_panel_open = False
-STATUS_OFFSCREEN_X = 3000
+STATUS_OFFSCREEN_X = -3000
 pending_transport_death_time = 0.0
 pending_transport_death_region = 0
 last_teleport_time = 0.0
@@ -183,76 +651,54 @@ def _fixed_width_text(content, width):
 
 gui = QtBind.init(__name__, pName)
 
-QtBind.createLabel(
-    gui, '<font color="#FF0000" size="4"><b>🐫 FSRO-R AUTO TRADE</b></font>', 12, 6
-)
-QtBind.createLabel(gui, '<font color="#9aa0ac">v%s</font>' % pVersion, 275, 12)
-btn_language = QtBind.createButton(gui, 'btn_language_clicked', 'EN / TR', 315, 3)
-btn_status_tab = QtBind.createButton(gui, 'btn_status_tab_clicked', 'Status', 370, 3)
-btn_telegram_tab = QtBind.createButton(gui, 'btn_telegram_tab_clicked', 'Telegram', 430, 3)
-QtBind.createLabel(
-    gui, u'<font color="#FF0000"><b>⚜ Made By Silkbot</b></font>', 590, 11
-)
-QtBind.createLineEdit(gui, '', 12, 30, 716, 1)
+SCRIPTS_SHOWN = 'Config\\PyPlugins\\FSroRAutoTrade\\scripts'
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
+btn_status_tab = QtBind.createButton(gui, 'btn_status_tab_clicked', 'Status', 380, 8)
+btn_telegram_tab = QtBind.createButton(gui, 'btn_telegram_tab_clicked', 'Telegram', 480, 8)
 
-lbl_box_section = QtBind.createLabel(gui, '<font color="#FF0000"><b>📦 BOX CONTROL</b></font>', 10, 38)
-chk_enabled = QtBind.createCheckBox(gui, 'chk_enabled_changed', 'Plugin aktif', 10, 58)
-
-lbl_box_total_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>Total boxes:</b></font>', 10, 83)
-# QtBind label genisligini ilk metne gore sabitler. Genis bir ilk degerle
-# olusturup tekrar 0'a cekmek, 3+ haneli kutu sayilarinin kirpilmasini onler.
+lbl_box_section = QtBind.createLabel(gui, '<b>BOX CONTROL</b>', 10, 46)
+chk_enabled = QtBind.createCheckBox(gui, 'chk_enabled_changed', 'Plugin enabled', 10, 70)
+lbl_box_total_title = QtBind.createLabel(gui, 'Total boxes:', 10, 97)
 lbl_box_count = QtBind.createLabel(
-    gui, _fixed_width_text('<font color="#FF0000"><b>0</b></font>', 80), 125, 83)
-lbl_target_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>Trade target:</b></font>', 10, 111)
-txt_target = QtBind.createLineEdit(gui, '80', 125, 107, 70, 22)
-lbl_safety_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>Safety limit (&lt;):</b></font>', 10, 139)
-txt_safety = QtBind.createLineEdit(gui, '5', 125, 135, 70, 22)
-lbl_delay_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>Action delay:</b></font>', 10, 167)
-txt_action_delay = QtBind.createLineEdit(gui, '2000', 125, 163, 70, 22)
-lbl_delay_unit = QtBind.createLabel(gui, '<font color="#9aa0ac">ms</font>', 198, 167)
-btn_check = QtBind.createButton(gui, 'btn_check_clicked', '↻  Kutuyu Kontrol Et', 10, 192)
+    gui, _fixed_width_text('<font color="#FF0000"><b>0</b></font>', 80), 150, 97)
+lbl_target_title = QtBind.createLabel(gui, 'Trade target:', 10, 123)
+txt_target = QtBind.createLineEdit(gui, '80', 150, 121, 48, 22)
+lbl_safety_title = QtBind.createLabel(gui, 'Safety limit (<):', 10, 149)
+txt_safety = QtBind.createLineEdit(gui, '5', 150, 147, 48, 22)
+lbl_delay_title = QtBind.createLabel(gui, 'Action delay:', 10, 175)
+txt_action_delay = QtBind.createLineEdit(gui, '2000', 150, 173, 64, 22)
+lbl_delay_unit = QtBind.createLabel(gui, 'ms', 220, 175)
+btn_check = QtBind.createButton(gui, 'btn_check_clicked', 'Check Boxes', 10, 200)
 
-lbl_job_section = QtBind.createLabel(gui, '<font color="#FF0000"><b>🥷 JOB ITEM</b></font>', 240, 38)
-cmb_job_item = QtBind.createCombobox(gui, 240, 63, 330, 22)
-btn_refresh_jobs = QtBind.createButton(gui, 'btn_refresh_jobs_clicked', '↻  Job Itemlerini Yenile', 240, 95)
+line_middle = QtBind.createLineEdit(gui, '', 310, 46, 1, 178)
+lbl_job_section = QtBind.createLabel(gui, '<b>JOB ITEM</b>', 330, 46)
+cmb_job_item = QtBind.createCombobox(gui, 330, 70, 320, 22)
+btn_refresh_jobs = QtBind.createButton(gui, 'btn_refresh_jobs_clicked', 'Refresh Job Items', 660, 69)
 chk_grind_with_job = QtBind.createCheckBox(
-    gui, 'chk_grind_with_job_changed', 'Kasarken job itemi giyili kalsin', 240, 130
-)
-lbl_required_commands = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>⚠ Scriptte ZORUNLU komutlar:</b></font>', 240, 155
-)
-lbl_settled_command = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>Trade sonrasi: FSroRAutoTrade_settled</b></font>', 240, 175
-)
-lbl_complete_command = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>Script sonunda: FSroRAutoTrade_complete</b></font>', 240, 195
-)
+    gui, 'chk_grind_with_job_changed', 'Keep job item equipped while grinding', 330, 100)
+lbl_required_commands = QtBind.createLabel(gui, '<b>Required script commands:</b>', 330, 130)
+lbl_settled_command = QtBind.createLabel(gui, 'After trade: FSroRAutoTrade_settled', 330, 154)
+lbl_complete_command = QtBind.createLabel(gui, 'Script end: FSroRAutoTrade_complete', 330, 178)
 
-lbl_script_section = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>📜 KERVAN SCRIPTİ</b></font>'
-         ' <font color="#9aa0ac">Config/FSroRAutoTrade/scripts</font>', 10, 220
-)
-cmb_script = QtBind.createCombobox(gui, 10, 237, 400, 22)
-btn_refresh_scripts = QtBind.createButton(gui, 'btn_refresh_scripts_clicked', '↻  Scriptleri Yenile', 425, 236)
+lbl_script_section = QtBind.createLabel(gui, '<b>TRADE SCRIPT</b> %s' % SCRIPTS_SHOWN, 10, 234)
+cmb_script = QtBind.createCombobox(gui, 10, 258, 400, 22)
+btn_refresh_scripts = QtBind.createButton(gui, 'btn_refresh_scripts_clicked', 'Refresh Scripts', 420, 257)
+btn_manual = QtBind.createButton(gui, 'btn_manual_clicked', 'Start Trade Manually', 10, 290)
+btn_abort = QtBind.createButton(gui, 'btn_abort_clicked', 'Abort Local', 170, 290)
+btn_rearm = QtBind.createButton(gui, 'btn_rearm_clicked', 'Re-arm This Client', 265, 290)
 
-btn_save = QtBind.createButton(gui, 'btn_save_clicked', '💾  Ayarlari Kaydet', 10, 280)
-btn_manual = QtBind.createButton(gui, 'btn_manual_clicked', '▶  Kervani Manuel Baslat', 145, 280)
-btn_abort = QtBind.createButton(gui, 'btn_abort_clicked', '■  Abort Local', 330, 280)
-btn_rearm = QtBind.createButton(gui, 'btn_rearm_clicked', '↻  Re-arm This Client', 465, 280)
-
-lbl_live_section = QtBind.createLabel(gui, '<font color="#FF0000"><b>● LIVE STATUS</b></font>', 10, 320)
-lbl_state_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>State:</b></font>', 10, 345)
+lbl_live_section = QtBind.createLabel(gui, '<b>LIVE STATUS</b>', 10, 324)
+lbl_state_title = QtBind.createLabel(gui, 'State:', 10, 348)
 lbl_state = QtBind.createLabel(
-    gui, _fixed_width_text('<font color="#c98a1a"><b>Hazir</b></font>', 480), 70, 345)
+    gui, _fixed_width_text('<font color="#1f9d63"><b>IDLE</b></font>', 480), 150, 348)
 lbl_message = QtBind.createLabel(
     gui, _fixed_width_text('<font color="#9aa0ac">Config klasoru hazirlaniyor...</font>', 700), 10, 372)
-lbl_training_title = QtBind.createLabel(gui, '<font color="#6b7280"><b>Training Area:</b></font>', 10, 400)
+lbl_training_title = QtBind.createLabel(gui, 'Training Area:', 10, 396)
 lbl_training = QtBind.createLabel(
-    gui, _fixed_width_text('<font color="#9aa0ac">Kontrol bekleniyor.</font>', 600), 105, 400)
+    gui, _fixed_width_text('<font color="#9aa0ac">Kontrol bekleniyor.</font>', 600), 150, 396)
 
-# Sync ekranindaki buyuk arka plan ana ekran widget'larini orter. Header ve geri
-# donus butonu her iki ekranda da gorunur kalir.
-lst_sync_background = QtBind.createList(gui, STATUS_OFFSCREEN_X, 38, 716, 390)
 chk_sync_enabled = QtBind.createCheckBox(
     gui, 'chk_sync_enabled_changed', 'Party synchronized trade', STATUS_OFFSCREEN_X, 45)
 chk_sync_coordinator = QtBind.createCheckBox(
@@ -261,71 +707,69 @@ chk_error_recovery = QtBind.createCheckBox(
     gui, 'chk_error_recovery_changed', 'Recover bot after trade errors', STATUS_OFFSCREEN_X, 45)
 chk_skip_training = QtBind.createCheckBox(
     gui, 'chk_skip_training_changed', 'Skip training area check', STATUS_OFFSCREEN_X, 45)
-lbl_sync_coordinator = QtBind.createLabel(gui, '<b>Coordinator:</b>', STATUS_OFFSCREEN_X, 77)
+lbl_sync_coordinator = QtBind.createLabel(gui, 'Coordinator:', STATUS_OFFSCREEN_X, 77)
 txt_sync_coordinator = QtBind.createLineEdit(gui, '', STATUS_OFFSCREEN_X, 72, 180, 22)
-lbl_sync_members = QtBind.createLabel(gui, '<b>Required members:</b>', STATUS_OFFSCREEN_X, 77)
-txt_sync_members = QtBind.createLineEdit(gui, '', STATUS_OFFSCREEN_X, 72, 265, 22)
-lbl_farm_profile = QtBind.createLabel(gui, '<b>Farm Profile:</b>', STATUS_OFFSCREEN_X, 112)
+lbl_sync_members = QtBind.createLabel(gui, 'Required members:', STATUS_OFFSCREEN_X, 77)
+txt_sync_members = QtBind.createLineEdit(gui, '', STATUS_OFFSCREEN_X, 72, 300, 22)
+lbl_farm_profile = QtBind.createLabel(gui, 'Farm Profile:', STATUS_OFFSCREEN_X, 112)
 cmb_farm_profile = QtBind.createCombobox(gui, STATUS_OFFSCREEN_X, 107, 180, 22)
-lbl_trade_profile = QtBind.createLabel(gui, '<b>Trade Profile:</b>', STATUS_OFFSCREEN_X, 112)
+lbl_trade_profile = QtBind.createLabel(gui, 'Trade Profile:', STATUS_OFFSCREEN_X, 112)
 cmb_trade_profile = QtBind.createCombobox(gui, STATUS_OFFSCREEN_X, 107, 180, 22)
 btn_refresh_profiles = QtBind.createButton(
-    gui, 'btn_refresh_profiles_clicked', '↻ Profiles', STATUS_OFFSCREEN_X, 106)
+    gui, 'btn_refresh_profiles_clicked', 'Profiles', STATUS_OFFSCREEN_X, 106)
 lbl_sync_state = QtBind.createLabel(
     gui, _fixed_width_text('<font color="#9aa0ac">Sync idle.</font>', 700),
     STATUS_OFFSCREEN_X, 180)
 lbl_sync_check_interval = QtBind.createLabel(
-    gui, '<b>CHECK interval:</b>', STATUS_OFFSCREEN_X, 147)
+    gui, 'CHECK interval:', STATUS_OFFSCREEN_X, 147)
 txt_sync_check_interval = QtBind.createLineEdit(
-    gui, '10', STATUS_OFFSCREEN_X, 142, 55, 22)
+    gui, '10', STATUS_OFFSCREEN_X, 142, 48, 22)
 lbl_sync_check_interval_unit = QtBind.createLabel(
     gui, 'sec', STATUS_OFFSCREEN_X, 147)
-lst_status_panel = QtBind.createList(gui, STATUS_OFFSCREEN_X, 210, 716, 200)
+lst_status_panel = QtBind.createList(gui, STATUS_OFFSCREEN_X, 210, 750, 230)
 
 lbl_telegram_section = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>TELEGRAM NOTIFICATIONS</b></font>',
+    gui, '<b>TELEGRAM NOTIFICATIONS</b>',
     STATUS_OFFSCREEN_X, 42)
 lbl_telegram_token = QtBind.createLabel(
-    gui, '<b>Bot token:</b>', STATUS_OFFSCREEN_X, 70)
+    gui, 'Bot token:', STATUS_OFFSCREEN_X, 70)
 txt_telegram_token = QtBind.createLineEdit(
     gui, '', STATUS_OFFSCREEN_X, 65, 390, 22)
 lbl_telegram_chat = QtBind.createLabel(
-    gui, '<b>Chat ID:</b>', STATUS_OFFSCREEN_X, 104)
+    gui, 'Chat ID:', STATUS_OFFSCREEN_X, 104)
 txt_telegram_chat = QtBind.createLineEdit(
     gui, '', STATUS_OFFSCREEN_X, 99, 220, 22)
 lbl_telegram_types = QtBind.createLabel(
-    gui, '<font color="#FF0000"><b>NOTIFICATION TYPES</b></font>',
+    gui, '<b>NOTIFICATION TYPES</b>',
     STATUS_OFFSCREEN_X, 134)
-telegram_divider = QtBind.createLineEdit(gui, '', STATUS_OFFSCREEN_X, 154, 716, 1)
+telegram_divider = QtBind.createLineEdit(gui, '', STATUS_OFFSCREEN_X, 154, 750, 1)
 
 telegram_checkboxes = {}
 telegram_checkbox_positions = []
 for telegram_index, telegram_key in enumerate(TELEGRAM_EVENT_KEYS):
     telegram_column = telegram_index // 6
     telegram_row = telegram_index % 6
-    telegram_x = 12 + (telegram_column * 355)
+    telegram_x = 10 + (telegram_column * 375)
     telegram_y = 164 + (telegram_row * 25)
     telegram_widget = QtBind.createCheckBox(
-        gui, 'telegram_checkbox_changed', telegram_key,
+        gui, 'telegram_checkbox_changed', TELEGRAM_EVENT_TEXT['en'][telegram_key],
         STATUS_OFFSCREEN_X, telegram_y)
     telegram_checkboxes[telegram_key] = telegram_widget
     telegram_checkbox_positions.append(
         (telegram_widget, telegram_x, telegram_y))
 
 lbl_telegram_test_event = QtBind.createLabel(
-    gui, '<b>Manual event:</b>', STATUS_OFFSCREEN_X, 322)
+    gui, 'Manual event:', STATUS_OFFSCREEN_X, 322)
 cmb_telegram_test_event = QtBind.createCombobox(
     gui, STATUS_OFFSCREEN_X, 317, 205, 22)
 lbl_telegram_test_state = QtBind.createLabel(
-    gui, '<b>State:</b>', STATUS_OFFSCREEN_X, 322)
+    gui, 'State:', STATUS_OFFSCREEN_X, 322)
 txt_telegram_test_state = QtBind.createLineEdit(
     gui, 'RUNNING_TRADE', STATUS_OFFSCREEN_X, 317, 155, 22)
 lbl_telegram_test_detail = QtBind.createLabel(
-    gui, '<b>Error / detail:</b>', STATUS_OFFSCREEN_X, 352)
+    gui, 'Error / detail:', STATUS_OFFSCREEN_X, 352)
 txt_telegram_test_detail = QtBind.createLineEdit(
     gui, '', STATUS_OFFSCREEN_X, 347, 350, 22)
-btn_telegram_save = QtBind.createButton(
-    gui, 'btn_telegram_save_clicked', 'Save Telegram', STATUS_OFFSCREEN_X, 382)
 btn_telegram_test = QtBind.createButton(
     gui, 'btn_telegram_test_clicked', 'Send Selected Test', STATUS_OFFSCREEN_X, 382)
 lbl_telegram_status = QtBind.createLabel(
@@ -333,60 +777,46 @@ lbl_telegram_status = QtBind.createLabel(
     STATUS_OFFSCREEN_X, 408)
 
 sync_panel_positions = (
-    (lst_sync_background, 12, 38),
-    (chk_sync_enabled, 20, 45),
-    (chk_sync_coordinator, 245, 45),
-    (chk_error_recovery, 500, 45),
-    (lbl_sync_coordinator, 20, 77),
-    (txt_sync_coordinator, 125, 72),
-    (lbl_sync_members, 325, 77),
-    (txt_sync_members, 450, 72),
-    (lbl_farm_profile, 20, 112),
-    (cmb_farm_profile, 125, 107),
-    (lbl_trade_profile, 325, 112),
-    (cmb_trade_profile, 430, 107),
-    (btn_refresh_profiles, 625, 106),
-    (lbl_sync_check_interval, 20, 147),
-    (txt_sync_check_interval, 135, 142),
-    (lbl_sync_check_interval_unit, 195, 147),
-    (chk_skip_training, 245, 142),
-    (lbl_sync_state, 20, 180),
-    (lst_status_panel, 12, 210)
+    (chk_sync_enabled, 10, 46), (chk_sync_coordinator, 250, 46),
+    (chk_error_recovery, 470, 46),
+    (lbl_sync_coordinator, 10, 78), (txt_sync_coordinator, 120, 76),
+    (lbl_sync_members, 320, 78), (txt_sync_members, 460, 76),
+    (lbl_farm_profile, 10, 108), (cmb_farm_profile, 120, 105),
+    (lbl_trade_profile, 320, 108), (cmb_trade_profile, 460, 105),
+    (btn_refresh_profiles, 660, 104),
+    (lbl_sync_check_interval, 10, 138), (txt_sync_check_interval, 120, 136),
+    (lbl_sync_check_interval_unit, 174, 138), (chk_skip_training, 320, 136),
+    (lbl_sync_state, 10, 166), (lst_status_panel, 10, 192)
 )
 
 telegram_panel_positions = tuple([
-    (lbl_telegram_section, 12, 42),
-    (lbl_telegram_token, 12, 70), (txt_telegram_token, 100, 65),
-    (lbl_telegram_chat, 12, 104), (txt_telegram_chat, 100, 99),
-    (lbl_telegram_types, 12, 134), (telegram_divider, 12, 154),
-    (lbl_telegram_test_event, 12, 322),
-    (cmb_telegram_test_event, 115, 317),
-    (lbl_telegram_test_state, 340, 322),
-    (txt_telegram_test_state, 400, 317),
-    (lbl_telegram_test_detail, 12, 352),
-    (txt_telegram_test_detail, 115, 347),
-    (btn_telegram_save, 12, 382), (btn_telegram_test, 135, 382),
-    (lbl_telegram_status, 320, 386)
+    (lbl_telegram_section, 10, 46),
+    (lbl_telegram_token, 10, 74), (txt_telegram_token, 130, 72),
+    (lbl_telegram_chat, 10, 102), (txt_telegram_chat, 130, 100),
+    (lbl_telegram_types, 10, 132), (telegram_divider, 10, 156),
+    (lbl_telegram_test_event, 10, 328), (cmb_telegram_test_event, 130, 325),
+    (lbl_telegram_test_state, 350, 328), (txt_telegram_test_state, 440, 326),
+    (lbl_telegram_test_detail, 10, 356), (txt_telegram_test_detail, 130, 354),
+    (btn_telegram_test, 10, 386), (lbl_telegram_status, 130, 388)
 ] + telegram_checkbox_positions)
 
-main_panel_positions = (
-    (lbl_box_section, 10, 38), (chk_enabled, 10, 58),
-    (lbl_box_total_title, 10, 83), (lbl_box_count, 125, 83),
-    (lbl_target_title, 10, 111), (txt_target, 125, 107),
-    (lbl_safety_title, 10, 139), (txt_safety, 125, 135),
-    (lbl_delay_title, 10, 167), (txt_action_delay, 125, 163),
-    (lbl_delay_unit, 198, 167), (btn_check, 10, 192),
-    (lbl_job_section, 240, 38), (cmb_job_item, 240, 63),
-    (btn_refresh_jobs, 240, 95), (chk_grind_with_job, 240, 130),
-    (lbl_required_commands, 240, 155), (lbl_settled_command, 240, 175),
-    (lbl_complete_command, 240, 195), (lbl_script_section, 10, 220),
-    (cmb_script, 10, 237), (btn_refresh_scripts, 425, 236),
-    (btn_save, 10, 280), (btn_manual, 145, 280), (btn_abort, 330, 280),
-    (btn_rearm, 465, 280),
-    (lbl_live_section, 10, 320), (lbl_state_title, 10, 345),
-    (lbl_state, 70, 345), (lbl_message, 10, 372),
-    (lbl_training_title, 10, 400), (lbl_training, 105, 400)
-)
+main_panel_positions = tuple((widget, x, y) for widget, x, y in (
+    (lbl_box_section, 10, 46), (chk_enabled, 10, 70),
+    (lbl_box_total_title, 10, 97), (lbl_box_count, 150, 97),
+    (lbl_target_title, 10, 123), (txt_target, 150, 121),
+    (lbl_safety_title, 10, 149), (txt_safety, 150, 147),
+    (lbl_delay_title, 10, 175), (txt_action_delay, 150, 173),
+    (lbl_delay_unit, 220, 175), (btn_check, 10, 200), (line_middle, 310, 46),
+    (lbl_job_section, 330, 46), (cmb_job_item, 330, 70),
+    (btn_refresh_jobs, 660, 69), (chk_grind_with_job, 330, 100),
+    (lbl_required_commands, 330, 130), (lbl_settled_command, 330, 154),
+    (lbl_complete_command, 330, 178), (lbl_script_section, 10, 234),
+    (cmb_script, 10, 258), (btn_refresh_scripts, 420, 257),
+    (btn_manual, 10, 290), (btn_abort, 170, 290), (btn_rearm, 265, 290),
+    (lbl_live_section, 10, 324), (lbl_state_title, 10, 348),
+    (lbl_state, 150, 348), (lbl_message, 10, 372),
+    (lbl_training_title, 10, 396), (lbl_training, 150, 396)
+))
 
 TRANSLATIONS = {
     'en': {
@@ -394,62 +824,30 @@ TRANSLATIONS = {
         'telegram_section': 'TELEGRAM NOTIFICATIONS', 'telegram_token': 'Bot token:',
         'telegram_chat': 'Chat ID:', 'telegram_types': 'NOTIFICATION TYPES',
         'telegram_event': 'Manual event:', 'telegram_state': 'State:',
-        'telegram_detail': 'Error / detail:', 'telegram_save': 'Save Telegram',
-        'telegram_test': 'Send Selected Test',
-        'box_section': '<font color="#FF0000"><b>📦 BOX CONTROL</b></font>',
-        'enabled': 'Plugin enabled', 'total': '<font color="#6b7280"><b>Total boxes:</b></font>',
-        'target': '<font color="#6b7280"><b>Trade target:</b></font>',
-        'safety': '<font color="#6b7280"><b>Safety limit (&lt;):</b></font>',
-        'delay': '<font color="#6b7280"><b>Action delay:</b></font>',
-        'check': '↻  Check Boxes', 'job_section': '<font color="#FF0000"><b>🥷 JOB ITEM</b></font>',
-        'refresh_jobs': '↻  Refresh Job Items', 'grind_job': 'Keep job item equipped while grinding',
-        'required': '<font color="#FF0000"><b>⚠ Required script commands:</b></font>',
-        'settled': '<font color="#FF0000"><b>After trade: FSroRAutoTrade_settled</b></font>',
-        'complete': '<font color="#FF0000"><b>Script end: FSroRAutoTrade_complete</b></font>',
-        'script': '<font color="#FF0000"><b>📜 TRADE SCRIPT</b></font> <font color="#9aa0ac">Config/FSroRAutoTrade/scripts</font>',
-        'refresh_scripts': '↻  Refresh Scripts', 'save': '💾  Save Settings',
-        'manual': '▶  Start Trade Manually', 'abort': '■  Abort Local',
-        'rearm': '↻  Re-arm This Client',
-        'live': '<font color="#FF0000"><b>● LIVE STATUS</b></font>',
-        'state': '<font color="#6b7280"><b>State:</b></font>',
-        'training': '<font color="#6b7280"><b>Training Area:</b></font>',
+        'telegram_detail': 'Error / detail:', 'telegram_test': 'Send Selected Test',
+        'box_section': '<b>BOX CONTROL</b>',
+        'enabled': 'Plugin enabled', 'total': 'Total boxes:',
+        'target': 'Trade target:',
+        'safety': 'Safety limit (<):',
+        'delay': 'Action delay:',
+        'check': 'Check Boxes', 'job_section': '<b>JOB ITEM</b>',
+        'refresh_jobs': 'Refresh Job Items', 'grind_job': 'Keep job item equipped while grinding',
+        'required': '<b>Required script commands:</b>',
+        'settled': 'After trade: FSroRAutoTrade_settled',
+        'complete': 'Script end: FSroRAutoTrade_complete',
+        'script': '<b>TRADE SCRIPT</b> %s' % SCRIPTS_SHOWN,
+        'refresh_scripts': 'Refresh Scripts', 
+        'manual': 'Start Trade Manually', 'abort': 'Abort Local',
+        'rearm': 'Re-arm This Client',
+        'live': '<b>LIVE STATUS</b>',
+        'state': 'State:',
+        'training': 'Training Area:',
         'sync_enabled': 'Party synchronized trade', 'is_coordinator': 'This character is coordinator',
         'error_recovery': 'Recover bot after trade errors',
         'skip_training': 'Skip training area check',
-        'coordinator': '<b>Coordinator:</b>', 'members': '<b>Required members:</b>',
-        'farm': '<b>Farm Profile:</b>', 'trade': '<b>Trade Profile:</b>', 'profiles': '↻ Profiles',
-        'sync_interval': '<b>CHECK interval:</b>', 'seconds': 'sec'
-    },
-    'tr': {
-        'status': 'Durum', 'back': 'Ana', 'telegram_tab': 'Telegram',
-        'telegram_section': 'TELEGRAM BİLDİRİMLERİ', 'telegram_token': 'Bot token:',
-        'telegram_chat': 'Chat ID:', 'telegram_types': 'BİLDİRİM TÜRLERİ',
-        'telegram_event': 'Manuel olay:', 'telegram_state': 'Durum:',
-        'telegram_detail': 'Hata / açıklama:', 'telegram_save': 'Telegram Kaydet',
-        'telegram_test': 'Seçili Testi Gönder',
-        'box_section': '<font color="#FF0000"><b>📦 KUTU KONTROLÜ</b></font>',
-        'enabled': 'Plugin aktif', 'total': '<font color="#6b7280"><b>Toplam kutu:</b></font>',
-        'target': '<font color="#6b7280"><b>Kervan hedefi:</b></font>',
-        'safety': '<font color="#6b7280"><b>Güvenlik sınırı (&lt;):</b></font>',
-        'delay': '<font color="#6b7280"><b>Komut gecikmesi:</b></font>',
-        'check': '↻  Kutuyu Kontrol Et', 'job_section': '<font color="#FF0000"><b>🥷 JOB ITEMİ</b></font>',
-        'refresh_jobs': '↻  Job Itemlerini Yenile', 'grind_job': 'Kasarken job itemi giyili kalsın',
-        'required': '<font color="#FF0000"><b>⚠ Scriptte zorunlu komutlar:</b></font>',
-        'settled': '<font color="#FF0000"><b>Trade sonrası: FSroRAutoTrade_settled</b></font>',
-        'complete': '<font color="#FF0000"><b>Script sonunda: FSroRAutoTrade_complete</b></font>',
-        'script': '<font color="#FF0000"><b>📜 KERVAN SCRIPTİ</b></font> <font color="#9aa0ac">Config/FSroRAutoTrade/scripts</font>',
-        'refresh_scripts': '↻  Scriptleri Yenile', 'save': '💾  Ayarları Kaydet',
-        'manual': '▶  Kervanı Manuel Başlat', 'abort': '■  Yerel İşlemi Durdur',
-        'rearm': '↻  Bu Clientı Hazırla',
-        'live': '<font color="#FF0000"><b>● CANLI DURUM</b></font>',
-        'state': '<font color="#6b7280"><b>Durum:</b></font>',
-        'training': '<font color="#6b7280"><b>Training Area:</b></font>',
-        'sync_enabled': 'Parti senkronlu kervan', 'is_coordinator': 'Bu karakter koordinatör',
-        'error_recovery': 'Kervan hatasından sonra botu kurtar',
-        'skip_training': 'Training area kontrolünü atla',
-        'coordinator': '<b>Koordinatör:</b>', 'members': '<b>Zorunlu üyeler:</b>',
-        'farm': '<b>Farm Profili:</b>', 'trade': '<b>Trade Profili:</b>', 'profiles': '↻ Profiller',
-        'sync_interval': '<b>CHECK aralığı:</b>', 'seconds': 'sn'
+        'coordinator': 'Coordinator:', 'members': 'Required members:',
+        'farm': 'Farm Profile:', 'trade': 'Trade Profile:', 'profiles': 'Profiles',
+        'sync_interval': 'CHECK interval:', 'seconds': 'sec'
     }
 }
 
@@ -487,7 +885,7 @@ def _apply_language(telegram_selected_key=None):
         (btn_refresh_jobs, 'refresh_jobs'), (chk_grind_with_job, 'grind_job'),
         (lbl_required_commands, 'required'), (lbl_settled_command, 'settled'),
         (lbl_complete_command, 'complete'), (lbl_script_section, 'script'),
-        (btn_refresh_scripts, 'refresh_scripts'), (btn_save, 'save'),
+        (btn_refresh_scripts, 'refresh_scripts'),
         (btn_manual, 'manual'), (btn_abort, 'abort'), (btn_rearm, 'rearm'),
         (lbl_live_section, 'live'),
         (lbl_state_title, 'state'), (lbl_training_title, 'training'),
@@ -505,22 +903,20 @@ def _apply_language(telegram_selected_key=None):
     QtBind.setText(gui, btn_status_tab, _ui('back') if status_panel_open else _ui('status'))
     QtBind.setText(gui, btn_telegram_tab,
                    _ui('back') if telegram_panel_open else _ui('telegram_tab'))
-    QtBind.setText(gui, btn_language, 'TR' if current_language == 'en' else 'EN')
     QtBind.setText(
         gui, lbl_telegram_section,
-        '<font color="#FF0000"><b>%s</b></font>' % _ui('telegram_section'))
-    QtBind.setText(gui, lbl_telegram_token, '<b>%s</b>' % _ui('telegram_token'))
-    QtBind.setText(gui, lbl_telegram_chat, '<b>%s</b>' % _ui('telegram_chat'))
+        '<b>%s</b>' % _ui('telegram_section'))
+    QtBind.setText(gui, lbl_telegram_token, _ui('telegram_token'))
+    QtBind.setText(gui, lbl_telegram_chat, _ui('telegram_chat'))
     QtBind.setText(
         gui, lbl_telegram_types,
-        '<font color="#FF0000"><b>%s</b></font>' % _ui('telegram_types'))
+        '<b>%s</b>' % _ui('telegram_types'))
     QtBind.setText(gui, lbl_telegram_test_event,
-                   '<b>%s</b>' % _ui('telegram_event'))
+                   _ui('telegram_event'))
     QtBind.setText(gui, lbl_telegram_test_state,
-                   '<b>%s</b>' % _ui('telegram_state'))
+                   _ui('telegram_state'))
     QtBind.setText(gui, lbl_telegram_test_detail,
-                   '<b>%s</b>' % _ui('telegram_detail'))
-    QtBind.setText(gui, btn_telegram_save, _ui('telegram_save'))
+                   _ui('telegram_detail'))
     QtBind.setText(gui, btn_telegram_test, _ui('telegram_test'))
     for telegram_key in TELEGRAM_EVENT_KEYS:
         QtBind.setText(
@@ -611,7 +1007,7 @@ def _build_telegram_message(event_key, detail='', state_value=None):
         '%s: %s' % (
             fields['date'], datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
     ]
-    return '\n'.join(lines)
+    return '\n'.join(QtBind.vi(line) for line in lines)
 
 
 def _telegram_credentials_are_valid(token, chat_id):
@@ -1268,13 +1664,30 @@ def _character_name():
     return 'default'
 
 
-def _read_settings_file():
+def _old_settings(server, name):
+    # version 1.0: one file for all characters, without the server
     try:
         with open(_settings_path(), 'r') as handle:
-            data = json.load(handle)
-            return data if isinstance(data, dict) else {}
+            data = json.load(handle)['profiles'][name]
+            return data if isinstance(data, dict) else None
     except Exception:
-        return {}
+        return None
+
+
+def _saved_number(widget, minimum, key, default):
+    # a number that is empty, half typed or too low keeps the saved one
+    try:
+        value = int(QtBind.text(gui, widget).strip())
+        if value >= minimum:
+            return value
+    except ValueError:
+        pass
+    return (autosave.saved or {}).get(key, default)
+
+
+def _saved_profile(widget, key):
+    chosen = _selected_phbot_profile(widget)
+    return (autosave.saved or {}).get(key) if chosen is None else chosen
 
 
 def _selected_job():
@@ -1333,6 +1746,8 @@ def _fill_profile_combobox(widget, wanted):
         0 if item['name'] == wanted else 1,
         item['label'].lower()))
     _fill_combobox(widget, values)
+    if values and values[0]['name'] == wanted:
+        QtBind.setIndex(gui, widget, 0)
 
 
 def _refresh_profiles(wanted_farm=None, wanted_trade=None):
@@ -1387,26 +1802,29 @@ def _required_member_names():
 
 
 def _profile_values():
-    job = _selected_job() or {}
+    # S69: a job item or a script that is not there at the moment stays saved
+    saved = autosave.saved or {}
+    job = _selected_job() or {
+        'model': saved.get('job_model', 0), 'servername': saved.get('job_servername', '')}
     return {
         'enabled': bool(QtBind.isChecked(gui, chk_enabled)),
-        'target': _number(txt_target, 1, 'Kervan hedefi'),
-        'safety': _number(txt_safety, 1, 'Guvenlik siniri'),
-        'action_delay_ms': _number(txt_action_delay, 0, 'Komut gecikmesi'),
-        'sync_check_interval': _number(
-            txt_sync_check_interval, 2, 'Sync CHECK araligi'),
+        'target': _saved_number(txt_target, 1, 'target', 80),
+        'safety': _saved_number(txt_safety, 1, 'safety', 5),
+        'action_delay_ms': _saved_number(txt_action_delay, 0, 'action_delay_ms', 2000),
+        'sync_check_interval': _saved_number(
+            txt_sync_check_interval, 2, 'sync_check_interval', 10),
         'grind_with_job': bool(QtBind.isChecked(gui, chk_grind_with_job)),
         'job_model': int(job.get('model', 0) or 0),
         'job_servername': str(job.get('servername') or ''),
-        'script': _selected_script_name(),
+        'script': _selected_script_name() or str(saved.get('script') or ''),
         'sync_enabled': bool(QtBind.isChecked(gui, chk_sync_enabled)),
         'sync_coordinator': bool(QtBind.isChecked(gui, chk_sync_coordinator)),
         'error_recovery': bool(QtBind.isChecked(gui, chk_error_recovery)),
         'skip_training_check': bool(QtBind.isChecked(gui, chk_skip_training)),
         'coordinator_name': str(QtBind.text(gui, txt_sync_coordinator) or '').strip(),
         'required_members': str(QtBind.text(gui, txt_sync_members) or '').strip(),
-        'farm_profile': _selected_phbot_profile(cmb_farm_profile),
-        'trade_profile': _selected_phbot_profile(cmb_trade_profile),
+        'farm_profile': _saved_profile(cmb_farm_profile, 'farm_profile'),
+        'trade_profile': _saved_profile(cmb_trade_profile, 'trade_profile'),
         'language': current_language,
         'telegram_bot_token': QtBind.text(gui, txt_telegram_token).strip(),
         'telegram_chat_id': QtBind.text(gui, txt_telegram_chat).strip(),
@@ -1415,37 +1833,6 @@ def _profile_values():
                 gui, telegram_checkboxes[telegram_key])))
             for telegram_key in TELEGRAM_EVENT_KEYS)
     }
-
-
-def _save_settings(silent=False, validate_sync=True):
-    values = _profile_values()
-    if (values['target'] is None or values['safety'] is None or
-            values['action_delay_ms'] is None or
-            values['sync_check_interval'] is None):
-        return False
-    if validate_sync and values['sync_enabled']:
-        valid, reason = _validate_sync_setup()
-        if not valid:
-            _set_sync_text(reason, '#e74c3c')
-            if not silent:
-                _set_message('Sync ayari gecersiz: %s' % reason, True)
-            return False
-    data = _read_settings_file()
-    profiles = data.get('profiles')
-    if not isinstance(profiles, dict):
-        profiles = {}
-    profiles[profile_name] = values
-    data['profiles'] = profiles
-    try:
-        _ensure_directories()
-        with open(_settings_path(), 'w') as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-        if not silent:
-            _set_message('Ayarlar kaydedildi: %s' % profile_name, True)
-        return True
-    except Exception as ex:
-        _set_message('Ayarlar kaydedilemedi: %s' % ex, True)
-        return False
 
 
 def _fill_combobox(widget, values):
@@ -1508,6 +1895,8 @@ def _refresh_jobs(wanted_servername='', wanted_model=0):
         candidates.sort(key=lambda item: 0 if str(item.get('servername') or '') == str(wanted) else 1)
     job_candidates = candidates
     _fill_combobox(cmb_job_item, job_candidates)
+    if wanted and candidates and str(candidates[0].get('servername') or '') == str(wanted):
+        QtBind.setIndex(gui, cmb_job_item, 0)
     return bool(job_candidates)
 
 
@@ -1537,14 +1926,11 @@ def _refresh_scripts(wanted=''):
     return bool(script_candidates)
 
 
-def _load_profile():
+def _load_profile(data):
     global profile_name, settings_loading, current_language
     settings_loading = True
     profile_name = _character_name()
-    data = _read_settings_file().get('profiles', {}).get(profile_name, {})
-    current_language = str(data.get('language', 'en')).lower()
-    if current_language not in TRANSLATIONS:
-        current_language = 'en'
+    current_language = 'en'
     QtBind.setText(gui, txt_target, str(data.get('target', 80)))
     QtBind.setText(gui, txt_safety, str(data.get('safety', 5)))
     QtBind.setText(gui, txt_action_delay, str(data.get('action_delay_ms', 2000)))
@@ -1912,7 +2298,6 @@ def _begin_cycle(manual=False):
         return False
     if not manual and count < target:
         return False
-    _save_settings(True)
     cycle_active = True
     cycle_armed = False
     trade_command_received = False
@@ -2217,8 +2602,7 @@ def teleported():
 
 
 def joined_game():
-    global profile_name
-    profile_name = 'default'
+    autosave.enter()
 
 
 def handle_chat(t, player, msg):
@@ -2419,15 +2803,6 @@ def btn_telegram_tab_clicked():
         _set_telegram_status('Ready', '#1f9d63')
 
 
-def btn_language_clicked():
-    global current_language
-    telegram_selected = _selected_telegram_event()
-    current_language = 'tr' if current_language == 'en' else 'en'
-    _apply_language(telegram_selected)
-    if not settings_loading:
-        _save_settings(True, False)
-
-
 def discord_clicked():
     try:
         webbrowser.open(DISCORD_URL)
@@ -2462,28 +2837,8 @@ def btn_refresh_scripts_clicked():
         _set_message('Script bulunamadi: %s' % _scripts_directory(), True)
 
 
-def btn_save_clicked():
-    _save_settings(False)
-
-
 def telegram_checkbox_changed(checked=False):
     return
-
-
-def btn_telegram_save_clicked():
-    token = QtBind.text(gui, txt_telegram_token).strip()
-    chat_id = QtBind.text(gui, txt_telegram_chat).strip()
-    any_enabled = any(
-        QtBind.isChecked(gui, telegram_checkboxes[key])
-        for key in TELEGRAM_EVENT_KEYS)
-    if any_enabled and not _telegram_credentials_are_valid(token, chat_id):
-        _set_telegram_status(
-            'Enter a valid Bot Token and Chat ID', '#e74c3c')
-        return
-    if _save_settings(True):
-        _set_telegram_status('Telegram settings saved', '#1f9d63')
-    else:
-        _set_telegram_status('Could not save Telegram settings', '#e74c3c')
 
 
 def btn_telegram_test_clicked():
@@ -2496,9 +2851,6 @@ def btn_telegram_test_clicked():
     event_key = _selected_telegram_event()
     detail = QtBind.text(gui, txt_telegram_test_detail).strip()
     state_value = QtBind.text(gui, txt_telegram_test_state).strip() or state
-    if not _save_settings(True):
-        _set_telegram_status('Could not save Telegram settings', '#e74c3c')
-        return
     if _send_telegram_notification(
             event_key, detail, state_value, force=True):
         _set_telegram_status('Sending selected Telegram test...', '#c98a1a')
@@ -2558,13 +2910,11 @@ def chk_enabled_changed(checked):
         return
     if not checked and cycle_active:
         btn_abort_clicked()
-    _save_settings(True)
     _set_message('Plugin %s.' % ('aktif' if checked else 'pasif'), True)
 
 
 def chk_grind_with_job_changed(checked):
-    if not settings_loading:
-        _save_settings(True)
+    return
 
 
 def chk_sync_enabled_changed(checked):
@@ -2574,7 +2924,6 @@ def chk_sync_enabled_changed(checked):
         if sync_run_id and QtBind.isChecked(gui, chk_sync_coordinator):
             _send_sync('ABORT', 'SYNC_DISABLED')
         _sync_reset('Party synchronization disabled.')
-    _save_settings(True)
 
 
 def chk_sync_coordinator_changed(checked):
@@ -2583,18 +2932,15 @@ def chk_sync_coordinator_changed(checked):
     if checked:
         QtBind.setText(gui, txt_sync_coordinator, _own_name())
     _sync_reset('Coordinator setting changed.')
-    _save_settings(True)
 
 
 def chk_error_recovery_changed(checked):
-    if not settings_loading:
-        _save_settings(True)
+    return
 
 
 def chk_skip_training_changed(checked):
     if settings_loading:
         return
-    _save_settings(True)
     _set_message(
         'Training area check %s for automatic trade starts.' %
         ('skipped' if checked else 'required'), True)
@@ -2726,7 +3072,8 @@ def _poll_state(now):
 
 
 def event_loop():
-    global last_poll, cycle_armed, profile_name, training_inside_streak
+    global last_poll, cycle_armed, training_inside_streak
+    autosave.tick()
     while telegram_results:
         success, event_key, result_message = telegram_results.pop(0)
         _set_telegram_status(
@@ -2738,9 +3085,8 @@ def event_loop():
         return
     last_poll = now
 
-    current_profile = _character_name()
-    if current_profile != profile_name:
-        _load_profile()
+    if autosave.file is None:
+        return
 
     _refresh_status_panel()
     if cycle_active and state == STATE_RUNNING_TRADE:
@@ -2783,10 +3129,145 @@ def event_loop():
 _ensure_directories()
 _refresh_jobs()
 _refresh_scripts()
-_load_profile()
+_apply_language()
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, _profile_values, _load_profile, old=_old_settings)
+
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 7V5Wv2nnZbpJZRejPlYJpnCh9WxVK7DmHBj8vt2rWYv9ifK3nhUhVWiXZ2KDqJGyNZDNtHjpJeOPa8u9jgoWxQ
+# silkbot-seal: k1 ztZT2g2z5OVgObM9nY6fGe1-ywYrK4H_xtQwpFww11wL949GMqY8abClaJqDbenXT14GRqkScrzSDIsOOivS7g

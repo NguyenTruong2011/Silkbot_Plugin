@@ -1,16 +1,306 @@
 # Name: TrAutoPetClock
 # Description: Monitors Pick Pets and safely renews expired or expiring pets with available clocks.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FAutoPetClock' (FAutoPetClock.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrAutoPetClock'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'AUTOMATION SETTINGS': 'CÀI ĐẶT',
+    'Enable automatic monitoring': 'Tự theo dõi pet',
+    'Revive expired Pick Pets': 'Hồi sinh pet hết hạn',
+    'Prioritize expired Pets first': 'Ưu tiên pet hết hạn trước',
+    'Extend pets near expiration': 'Gia hạn pet sắp hết hạn',
+    'Verify dead Pets by summon test': 'Gọi thử để biết pet chết',
+    'Near-expiry threshold': 'Sắp hết hạn khi còn',
+    'hours': 'giờ',
+    'Inventory scan every': 'Xem túi mỗi',
+    'sec': 'giây',
+    'Clock priority': 'Dùng đồng hồ',
+    'Shortest duration first': 'Loại ngắn ngày trước',
+    'Longest duration first': 'Loại dài ngày trước',
+    'Inventory slot order': 'Theo thứ tự ô túi',
+    'Test Pets Now': 'Thử pet ngay',
+    'Pause': 'Tạm dừng',
+    'Resume': 'Chạy tiếp',
+    'Custom Pets': 'Pet tự thêm',
+    'LIVE STATUS': 'TRẠNG THÁI',
+    'Status': 'Trạng thái',
+    'WAITING FOR CHARACTER': 'CHỜ NHÂN VẬT VÀO GAME',
+    'Pick Pets': 'Pet nhặt đồ',
+    '{} detected': '{} con',
+    'Expired': 'Hết hạn',
+    '{} waiting': '{} con đang chờ',
+    'Clocks': 'Đồng hồ',
+    '{} available': 'còn {}',
+    'Current': 'Đang làm',
+    'No active operation': 'Không có việc gì',
+    'Last scan': 'Xem túi lúc',
+    'Not scanned yet': 'Chưa xem',
+    'PICK PET INVENTORY': 'PET NHẶT ĐỒ TRONG TÚI',
+    'RECENT ACTIVITY': 'NHẬT KÝ',
+    'CUSTOM PICK PETS': 'PET TỰ THÊM',
+    'Back': 'Quay lại',
+    'Enable custom Pick Pets': 'Dùng thêm các pet ở danh sách này',
+    'Use an exact servername (safest), or * for a verified family.': 'Ghi đúng mã vật phẩm của pet (an toàn nhất), hoặc dùng * cho cả một nhóm pet.',
+    'Example: {} or {}': 'Ví dụ: {} hoặc {}',
+    'Add Pattern': 'Thêm',
+    'Remove Selected': 'Bỏ dòng đã chọn',
+    'Custom pet support is disabled.': 'Đang tắt pet tự thêm.',
+    'No custom patterns configured.': 'Chưa thêm pet nào.',
+    '{} custom pattern(s) enabled.': 'Đang dùng {} mã pet tự thêm.',
+    'Use ITEM_...SCROLL with optional * wildcard; no spaces or ?.': 'Ghi dạng ITEM_...SCROLL, có thể dùng *, không có dấu cách và dấu ?.',
+    'This pattern is already configured.': 'Mã này đã có trong danh sách.',
+    'Pattern added. Save Settings to keep it.': 'Đã thêm.',
+    'Select a configured pattern to remove.': 'Hãy chọn một dòng để bỏ.',
+    'Removed {}. Save Settings to keep the change.': 'Đã bỏ {}.',
+    'Character settings loaded.': 'Đã nạp cài đặt của nhân vật.',
+    'Settings could not be loaded; defaults restored: {}': 'Không đọc được cài đặt, dùng mặc định: {}',
+    'Active Pick Pet inspection error: {}': 'Lỗi khi xem pet đang gọi: {}',
+    'PAUSED AFTER TEST FAILURE': 'TẠM DỪNG VÌ THỬ PET LỖI',
+    'Automatic processing paused for safety.': 'Đã tạm dừng cho an toàn.',
+    'PET TEST COMPLETE': 'ĐÃ THỬ PET XONG',
+    'Alive {} | Expired {}': 'Còn sống {} | Hết hạn {}',
+    'Pet test result: {} alive, {} expired. No Clock was used.': 'Kết quả thử: {} con còn sống, {} con hết hạn. Chưa dùng đồng hồ nào.',
+    'Summon verification cycle completed.': 'Đã gọi thử xong.',
+    'Could not restore the Pick Pet that was active before testing.': 'Không gọi lại được pet đang dùng trước khi thử.',
+    'RESTORING ORIGINAL PET': 'ĐANG GỌI LẠI PET CŨ',
+    'Restoring the previously active Pick Pet from slot {}.': 'Đang gọi lại pet cũ ở ô {}.',
+    'Skipped {}: summon request could not be built.': 'Bỏ qua {}: không tạo được lệnh gọi.',
+    'TESTING PET': 'ĐANG THỬ PET',
+    '{} (attempt {}/{})': '{} (lần {}/{})',
+    'Summon-testing {} from slot {} (attempt {}/{}).': 'Gọi thử {} ở ô {} (lần {}/{}).',
+    'Summon test stopped: multiple active Pick Pets detected.': 'Dừng thử: đang có nhiều pet nhặt đồ được gọi.',
+    'Summon test stopped: active Pick Pet cannot be restored safely.': 'Dừng thử: không chắc gọi lại được pet đang dùng.',
+    'CLOSING ACTIVE PET': 'ĐANG CẤT PET',
+    'Active Pick Pet': 'Pet đang gọi',
+    'Closing the active Pick Pet before summon verification.': 'Cất pet đang gọi trước khi thử.',
+    'Server reported an expired summon; retrying {} immediately (attempt {}/{}).': 'Server báo pet hết hạn, thử lại {} ngay (lần {}/{}).',
+    'Retrying summon test for {} (attempt {}/{}).': 'Gọi thử lại {} (lần {}/{}).',
+    'Pet summon retry could not be sent.': 'Không gửi được lệnh gọi lại pet.',
+    '{} marked expired after {} failed summon attempts.': '{}: gọi {} lần không được, coi là hết hạn.',
+    'Clock verification failed; no additional Clock will be used.': 'Không xác nhận được đồng hồ, không dùng thêm cái nào.',
+    'Active Pick Pet could not be closed.': 'Không cất được pet đang gọi.',
+    '{} is alive; summon test succeeded.': '{} còn sống, gọi được.',
+    'Tested Pick Pet could not be closed.': 'Không cất được pet vừa thử.',
+    'Original Pick Pet restored successfully.': 'Đã gọi lại pet cũ.',
+    'Original Pick Pet could not be restored.': 'Không gọi lại được pet cũ.',
+    'UNKNOWN': 'CHƯA BIẾT',
+    'EXPIRED': 'HẾT HẠN',
+    'ALIVE': 'CÒN SỐNG',
+    'UNTESTED': 'CHƯA THỬ',
+    'SUMMONED': 'ĐANG GỌI',
+    'ACTIVE': 'CÒN HẠN',
+    'No Pick Pet scrolls detected.': 'Không thấy pet nhặt đồ nào trong túi.',
+    'Slot {} | {} | {} | {}': 'Ô {} | {} | {} | {}',
+    'Item slot is outside the one-byte packet range.': 'Ô túi nằm ngoài mức cho phép.',
+    'Clock packet could not be built: {}': 'Không tạo được lệnh dùng đồng hồ: {}',
+    'static Clock item data is unavailable': 'chưa có dữ liệu của đồng hồ',
+    'unsupported locale for targeted Clock use: {}': 'server này chưa hỗ trợ dùng đồng hồ: {}',
+    'WAITING FOR SERVER': 'CHỜ SERVER TRẢ LỜI',
+    '{} (slot {})': '{} (ô {})',
+    'Requested {} for {} (slots {} -> {}).': 'Dùng {} cho {} (ô {} -> {}).',
+    'MONITORING': 'ĐANG THEO DÕI',
+    'PAUSED AFTER FAILURE': 'TẠM DỪNG VÌ LỖI',
+    'RETRY DELAY': 'CHỜ THỬ LẠI',
+    'Duration confirmed for {}: {}.': '{} đã được gia hạn: {}.',
+    'Server accepted the Clock, but duration update was not confirmed.': 'Server đã nhận đồng hồ nhưng chưa thấy hạn mới của pet.',
+    'SCAN COMPLETE': 'ĐÃ XEM TÚI',
+    'NO CLOCKS AVAILABLE': 'HẾT ĐỒNG HỒ',
+    '{} pet(s) waiting': '{} con đang chờ',
+    'MONITORING ENABLED': 'ĐÃ BẬT THEO DÕI',
+    'MONITORING DISABLED': 'ĐANG TẮT THEO DÕI',
+    'Manual inventory scan completed.': 'Đã xem túi xong.',
+    'SCAN FAILED': 'LỖI XEM TÚI',
+    'Manual scan error: {}': 'Lỗi khi xem túi: {}',
+    'AN OPERATION IS ALREADY ACTIVE': 'ĐANG CÓ VIỆC KHÁC CHẠY',
+    'JOIN THE GAME BEFORE TESTING': 'HÃY VÀO GAME TRƯỚC',
+    'NO PICK PETS FOUND': 'KHÔNG THẤY PET NHẶT ĐỒ',
+    'PET TEST COULD NOT START': 'KHÔNG THỬ PET ĐƯỢC',
+    'Check active Pick Pet detection': 'Xem lại pet đang gọi',
+    'Manual pet test could not start because the active Pick Pet cannot be restored safely.': 'Không thử pet được vì không chắc gọi lại được pet đang dùng.',
+    'Manual pet test started. Clock use is disabled for this test.': 'Bắt đầu thử pet. Lần thử này không dùng đồng hồ.',
+    'PET TEST FAILED': 'THỬ PET LỖI',
+    'Manual pet test error: {}': 'Lỗi khi thử pet: {}',
+    'PAUSED': 'TẠM DỪNG',
+    'Automatic processing paused for this session.': 'Đã tạm dừng.',
+    'Automatic processing resumed.': 'Đã chạy tiếp.',
+    'WAITING FOR CONNECTION': 'CHỜ KẾT NỐI',
+    'Server accepted the Clock for {}; summon verification queued.': 'Server đã nhận đồng hồ cho {}, sẽ gọi thử lại.',
+    'VERIFYING PET DURATION': 'ĐANG XEM HẠN CỦA PET',
+    'Server accepted the Clock; verifying duration update.': 'Server đã nhận đồng hồ, đang xem hạn mới.',
+    'Server rejected the Clock (status {}).': 'Server từ chối đồng hồ (mã {}).',
+    'Timed out waiting for the server response.': 'Chờ server trả lời quá lâu.',
+    'MONITORING ERROR': 'LỖI KHI THEO DÕI',
+    'Event loop error: {}': 'Lỗi: {}',
+    'Join the game to inspect Pick Pets.': 'Vào game để xem pet nhặt đồ.',
+    'Automatic monitoring is disabled by default.': 'Mặc định chưa bật tự theo dõi.',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 
 import json
 import os
@@ -21,7 +311,7 @@ import webbrowser
 
 
 pName = 'FAutoPetClock'
-pVersion = '1.0'
+pVersion = '1.2'
 DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
@@ -59,7 +349,7 @@ MAX_SCAN_INTERVAL_SECONDS = 300
 MIN_THRESHOLD_HOURS = 1
 MAX_THRESHOLD_HOURS = 23
 MAX_ACTIVITY_LINES = 60
-OFFSCREEN_X = 3000
+OFFSCREEN_X = -3000
 SUMMON_TEST_TIMEOUT_SECONDS = 9.0
 UNSUMMON_TIMEOUT_SECONDS = 9.0
 MAX_SUMMON_TEST_ATTEMPTS = 2
@@ -72,7 +362,6 @@ EXPIRED_SUMMON_RESPONSE = b'\x02\xA4\x18'
 
 settings = dict(DEFAULT_SETTINGS)
 settings_loading = False
-settings_loaded_for = None
 paused = False
 last_scan_time = 0.0
 pending_operation = None
@@ -103,154 +392,83 @@ def packet_hex(data):
 
 gui = QtBind.init(__name__, pName)
 
-QtBind.createLabel(
-    gui, u'<font color="%s" size="4"><b>⏱ %s</b></font>' %
-    (COLOR_PRIMARY, pName), 12, 6)
-QtBind.createLabel(
-    gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 205, 12)
-QtBind.createLabel(
-    gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
-    COLOR_PRIMARY, 565, 11)
-QtBind.createLineEdit(gui, '', 12, 30, 716, 1)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
 
-QtBind.createLabel(
-    gui, '<font color="%s"><b>AUTOMATION SETTINGS</b></font>' % COLOR_PRIMARY,
-    12, 42)
-chk_monitor = QtBind.createCheckBox(
-    gui, 'monitor_changed', 'Enable automatic monitoring', 12, 65)
-chk_revive = QtBind.createCheckBox(
-    gui, 'setting_changed', 'Revive expired Pick Pets', 12, 88)
-chk_expired_first = QtBind.createCheckBox(
-    gui, 'setting_changed', 'Prioritize expired Pets first', 175, 88)
-chk_extend = QtBind.createCheckBox(
-    gui, 'setting_changed', 'Extend pets near expiration', 12, 111)
-chk_summon_test = QtBind.createCheckBox(
-    gui, 'setting_changed', 'Verify dead Pets by summon test', 190, 111)
+QtBind.createLabel(gui, '<b>AUTOMATION SETTINGS</b>', 10, 48)
+chk_monitor = QtBind.createCheckBox(gui, 'monitor_changed', 'Enable automatic monitoring', 10, 72)
+chk_revive = QtBind.createCheckBox(gui, 'setting_changed', 'Revive expired Pick Pets', 10, 96)
+chk_expired_first = QtBind.createCheckBox(gui, 'setting_changed', 'Prioritize expired Pets first', 200, 96)
+chk_extend = QtBind.createCheckBox(gui, 'setting_changed', 'Extend pets near expiration', 10, 120)
+chk_summon_test = QtBind.createCheckBox(gui, 'setting_changed', 'Verify dead Pets by summon test', 200, 120)
 
-QtBind.createLabel(gui, '<font color="%s">Near-expiry threshold</font>' %
-                   COLOR_TEXT, 12, 142)
-txt_threshold = QtBind.createLineEdit(gui, '6', 150, 137, 55, 22)
-QtBind.createLabel(gui, '<font color="%s">hours</font>' % COLOR_MUTED, 210, 142)
+QtBind.createLabel(gui, 'Near-expiry threshold', 10, 150)
+txt_threshold = QtBind.createLineEdit(gui, '6', 140, 148, 48, 22)
+QtBind.createLabel(gui, 'hours', 194, 150)
 
-QtBind.createLabel(gui, '<font color="%s">Inventory scan every</font>' %
-                   COLOR_TEXT, 12, 171)
-txt_scan_interval = QtBind.createLineEdit(gui, '10', 150, 166, 55, 22)
-QtBind.createLabel(gui, '<font color="%s">sec</font>' % COLOR_MUTED, 210, 171)
+QtBind.createLabel(gui, 'Inventory scan every', 10, 177)
+txt_scan_interval = QtBind.createLineEdit(gui, '10', 140, 175, 48, 22)
+QtBind.createLabel(gui, 'sec', 194, 177)
 
-QtBind.createLabel(gui, '<font color="%s">Clock priority</font>' % COLOR_TEXT,
-                   12, 200)
-cmb_priority = QtBind.createCombobox(gui, 110, 195, 220, 22)
+QtBind.createLabel(gui, 'Clock priority', 10, 205)
+cmb_priority = QtBind.createCombobox(gui, 140, 202, 210, 22)
 QtBind.append(gui, cmb_priority, 'Shortest duration first')
 QtBind.append(gui, cmb_priority, 'Longest duration first')
 QtBind.append(gui, cmb_priority, 'Inventory slot order')
 
-btn_save = QtBind.createButton(gui, 'save_clicked', 'Save Settings', 12, 229)
-btn_scan = QtBind.createButton(
-    gui, 'test_pets_clicked', 'Test Pets Now', 112, 229)
-btn_pause = QtBind.createButton(gui, 'pause_clicked', 'Pause', 218, 229)
-btn_custom_pets = QtBind.createButton(
-    gui, 'show_custom_pets_clicked', 'Custom Pets', 278, 229)
+btn_scan = QtBind.createButton(gui, 'test_pets_clicked', 'Test Pets Now', 10, 234)
+btn_pause = QtBind.createButton(gui, 'pause_clicked', 'Pause', 115, 234)
+btn_custom_pets = QtBind.createButton(gui, 'show_custom_pets_clicked', 'Custom Pets', 205, 234)
 
-QtBind.createLineEdit(gui, '', 370, 42, 1, 208)
-QtBind.createLabel(
-    gui, '<font color="%s"><b>LIVE STATUS</b></font>' % COLOR_PRIMARY,
-    390, 42)
+QtBind.createLineEdit(gui, '', 400, 48, 1, 210)
+QtBind.createLabel(gui, '<b>LIVE STATUS</b>', 420, 48)
+QtBind.createLabel(gui, 'Status', 420, 74)
+lbl_status = QtBind.createLabel(gui, fixed_width_text('<b>WAITING FOR CHARACTER</b>', 245), 515, 74)
+QtBind.createLabel(gui, 'Pick Pets', 420, 102)
+lbl_pet_count = QtBind.createLabel(gui, fixed_width_text('0 detected', 245), 515, 102)
+QtBind.createLabel(gui, 'Expired', 420, 130)
+lbl_expired_count = QtBind.createLabel(gui, fixed_width_text('0 waiting', 245), 515, 130)
+QtBind.createLabel(gui, 'Clocks', 420, 158)
+lbl_clock_count = QtBind.createLabel(gui, fixed_width_text('0 available', 245), 515, 158)
+QtBind.createLabel(gui, 'Current', 420, 186)
+lbl_current = QtBind.createLabel(gui, fixed_width_text('No active operation', 245), 515, 186)
+QtBind.createLabel(gui, 'Last scan', 420, 214)
+lbl_last_scan = QtBind.createLabel(gui, fixed_width_text('Not scanned yet', 245), 515, 214)
 
-QtBind.createLabel(gui, '<font color="%s"><b>Status</b></font>' % COLOR_MUTED,
-                   390, 68)
-lbl_status = QtBind.createLabel(
-    gui,
-    fixed_width_text('<font color="%s"><b>WAITING FOR CHARACTER</b></font>' %
-                     COLOR_WARNING, 235),
-    480, 68)
-QtBind.createLabel(gui, '<font color="%s"><b>Pick Pets</b></font>' % COLOR_MUTED,
-                   390, 96)
-lbl_pet_count = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">0 detected</font>' % COLOR_TEXT, 235),
-    480, 96)
-QtBind.createLabel(gui, '<font color="%s"><b>Expired</b></font>' % COLOR_MUTED,
-                   390, 124)
-lbl_expired_count = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">0 waiting</font>' % COLOR_TEXT, 235),
-    480, 124)
-QtBind.createLabel(gui, '<font color="%s"><b>Clocks</b></font>' % COLOR_MUTED,
-                   390, 152)
-lbl_clock_count = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">0 available</font>' % COLOR_TEXT, 235),
-    480, 152)
-QtBind.createLabel(gui, '<font color="%s"><b>Current</b></font>' % COLOR_MUTED,
-                   390, 180)
-lbl_current = QtBind.createLabel(
-    gui,
-    fixed_width_text('<font color="%s">No active operation</font>' %
-                     COLOR_TEXT, 235),
-    480, 180)
-QtBind.createLabel(gui, '<font color="%s"><b>Last scan</b></font>' % COLOR_MUTED,
-                   390, 208)
-lbl_last_scan = QtBind.createLabel(
-    gui, fixed_width_text('<font color="%s">Not scanned yet</font>' % COLOR_TEXT,
-                          235),
-    480, 208)
-
-QtBind.createLineEdit(gui, '', 12, 258, 716, 1)
-QtBind.createLabel(
-    gui, '<font color="%s"><b>PICK PET INVENTORY</b></font>' % COLOR_PRIMARY,
-    12, 268)
-QtBind.createLabel(
-    gui, '<font color="%s"><b>RECENT ACTIVITY</b></font>' % COLOR_PRIMARY,
-    382, 268)
-lst_pets = QtBind.createList(gui, 12, 290, 350, 135)
-lst_activity = QtBind.createList(gui, 382, 290, 346, 135)
+QtBind.createLineEdit(gui, '', 10, 267, 750, 1)
+QtBind.createLabel(gui, '<b>PICK PET INVENTORY</b>', 10, 273)
+QtBind.createLabel(gui, '<b>RECENT ACTIVITY</b>', 390, 273)
+lst_pets = QtBind.createList(gui, 10, 297, 370, 130)
+lst_activity = QtBind.createList(gui, 390, 297, 370, 130)
 
 # Custom-pet configuration is a separate overlay page so the primary monitoring
 # screen stays readable in phBot's fixed-width plugin area.
-custom_background = QtBind.createList(gui, OFFSCREEN_X, 38, 716, 387)
-custom_title = QtBind.createLabel(
-    gui, '<font color="%s"><b>CUSTOM PICK PETS</b></font>' % COLOR_PRIMARY,
-    OFFSCREEN_X, 50)
-custom_back = QtBind.createButton(
-    gui, 'hide_custom_pets_clicked', 'Back', OFFSCREEN_X, 46)
-chk_custom_pets = QtBind.createCheckBox(
-    gui, 'setting_changed', 'Enable custom Pick Pets', OFFSCREEN_X, 80)
+custom_title = QtBind.createLabel(gui, '<b>CUSTOM PICK PETS</b>', OFFSCREEN_X, 10)
+custom_back = QtBind.createButton(gui, 'hide_custom_pets_clicked', 'Back', OFFSCREEN_X, 8)
+chk_custom_pets = QtBind.createCheckBox(gui, 'setting_changed', 'Enable custom Pick Pets', OFFSCREEN_X, 45)
 custom_help = QtBind.createLabel(
-    gui,
-    fixed_width_text(
-        '<font color="%s">Use an exact servername (safest), or * for a verified family.</font>' %
-        COLOR_TEXT, 680),
-    OFFSCREEN_X, 108)
+    gui, 'Use an exact servername (safest), or * for a verified family.', OFFSCREEN_X, 76)
 custom_example = QtBind.createLabel(
-    gui,
-    fixed_width_text(
-        '<font color="%s">Example: ITEM_HELL_GRAB_BATMAN_SCROLL or ITEM_HELL_GRAB_*_SCROLL</font>' %
-        COLOR_MUTED, 680),
-    OFFSCREEN_X, 132)
-txt_custom_pattern = QtBind.createLineEdit(gui, '', OFFSCREEN_X, 158, 430, 22)
-btn_add_custom = QtBind.createButton(
-    gui, 'add_custom_pattern_clicked', 'Add Pattern', OFFSCREEN_X, 157)
-btn_remove_custom = QtBind.createButton(
-    gui, 'remove_custom_pattern_clicked', 'Remove Selected', OFFSCREEN_X, 157)
-lst_custom_patterns = QtBind.createList(gui, OFFSCREEN_X, 194, 680, 150)
+    gui, 'Example: ITEM_HELL_GRAB_BATMAN_SCROLL or ITEM_HELL_GRAB_*_SCROLL', OFFSCREEN_X, 100)
+txt_custom_pattern = QtBind.createLineEdit(gui, '', OFFSCREEN_X, 131, 430, 22)
+btn_add_custom = QtBind.createButton(gui, 'add_custom_pattern_clicked', 'Add Pattern', OFFSCREEN_X, 130)
+btn_remove_custom = QtBind.createButton(gui, 'remove_custom_pattern_clicked', 'Remove Selected', OFFSCREEN_X, 130)
+lst_custom_patterns = QtBind.createList(gui, OFFSCREEN_X, 163, 750, 180)
 custom_status = QtBind.createLabel(
-    gui,
-    fixed_width_text('<font color="%s">Custom pet support is disabled.</font>' %
-                     COLOR_MUTED, 680),
-    OFFSCREEN_X, 360)
-custom_save = QtBind.createButton(
-    gui, 'save_clicked', 'Save Settings', OFFSCREEN_X, 390)
+    gui, fixed_width_text('Custom pet support is disabled.', 740), OFFSCREEN_X, 355)
 
 CUSTOM_PANEL_LAYOUT = (
-    (custom_background, 12, 38),
-    (custom_title, 24, 50),
-    (custom_back, 665, 46),
-    (chk_custom_pets, 24, 80),
-    (custom_help, 24, 108),
-    (custom_example, 24, 132),
-    (txt_custom_pattern, 24, 158),
-    (btn_add_custom, 470, 157),
-    (btn_remove_custom, 565, 157),
-    (lst_custom_patterns, 24, 194),
-    (custom_status, 24, 360),
-    (custom_save, 24, 390)
+    (custom_title, 10, 10),
+    (custom_back, 685, 8),
+    (chk_custom_pets, 10, 45),
+    (custom_help, 10, 76),
+    (custom_example, 10, 100),
+    (txt_custom_pattern, 10, 131),
+    (btn_add_custom, 450, 130),
+    (btn_remove_custom, 545, 130),
+    (lst_custom_patterns, 10, 163),
+    (custom_status, 10, 355)
 )
 
 
@@ -280,21 +498,21 @@ def set_status(message, color=COLOR_MUTED):
         gui, lbl_status,
         fixed_width_text(
             '<font color="%s"><b>%s</b></font>' %
-            (color, html_escape(message)), 235))
+            (color, html_escape(message)), 245))
 
 
 def set_current(message, color=COLOR_TEXT):
     QtBind.setText(
         gui, lbl_current,
         fixed_width_text('<font color="%s">%s</font>' %
-                         (color, html_escape(message)), 235))
+                         (color, html_escape(message)), 245))
 
 
 def set_custom_status(message, color=COLOR_MUTED):
     QtBind.setText(
         gui, custom_status,
         fixed_width_text('<font color="%s">%s</font>' %
-                         (color, html_escape(message)), 680))
+                         (color, html_escape(message)), 740))
 
 
 def refresh_custom_pattern_list():
@@ -343,21 +561,8 @@ def get_character_key():
     return server, name
 
 
-def safe_filename(value):
-    return re.sub(r'[<>:"/\\|?*]', '_', str(value))
-
-
-def get_settings_path(character_key=None):
-    if character_key is None:
-        character_key = get_character_key()
-    if not character_key:
-        return None
-    folder = os.path.join(get_config_dir(), pName)
-    filename = safe_filename('%s_%s.json' % character_key)
-    return os.path.join(folder, filename)
-
-
 def read_gui_settings():
+    known = autosave.saved or DEFAULT_SETTINGS  # a number that is empty or half typed keeps the saved one
     selected_priority = str(QtBind.text(gui, cmb_priority) or '').strip()
     priorities = (
         'Shortest duration first',
@@ -378,11 +583,11 @@ def read_gui_settings():
         'custom_pet_patterns': list(custom_pet_patterns),
         'near_expiry_hours': clamp_int(
             QtBind.text(gui, txt_threshold),
-            DEFAULT_SETTINGS['near_expiry_hours'],
+            known.get('near_expiry_hours', DEFAULT_SETTINGS['near_expiry_hours']),
             MIN_THRESHOLD_HOURS, MAX_THRESHOLD_HOURS),
         'scan_interval_seconds': clamp_int(
             QtBind.text(gui, txt_scan_interval),
-            DEFAULT_SETTINGS['scan_interval_seconds'],
+            known.get('scan_interval_seconds', DEFAULT_SETTINGS['scan_interval_seconds']),
             MIN_SCAN_INTERVAL_SECONDS, MAX_SCAN_INTERVAL_SECONDS),
         'clock_priority': selected_priority
     }
@@ -408,22 +613,23 @@ def apply_settings_to_gui():
         settings_loading = False
 
 
-def load_settings(character_key):
-    global settings, settings_loaded_for, paused, custom_pet_patterns
-    global summon_test
+def apply_page():
+    # the page has not changed for a second: the plugin works with what it shows
+    global settings
+    settings = read_gui_settings()
+
+
+def show_settings(loaded):
+    global settings, paused, custom_pet_patterns
+    global summon_test, last_scan_time
+    last_scan_time = 0.0
     failed_targets.clear()
     clock_verification_targets.clear()
     settings = dict(DEFAULT_SETTINGS)
-    path = get_settings_path(character_key)
     try:
-        if path and os.path.isfile(path):
-            with open(path, 'r', encoding='utf-8') as settings_file:
-                loaded = json.load(settings_file)
-            if not isinstance(loaded, dict):
-                raise ValueError('settings root must be an object')
-            for key in DEFAULT_SETTINGS:
-                if key in loaded:
-                    settings[key] = loaded[key]
+        for key in DEFAULT_SETTINGS:
+            if key in loaded:
+                settings[key] = loaded[key]
         settings['automatic_monitoring'] = bool(settings['automatic_monitoring'])
         settings['revive_expired_pets'] = bool(settings['revive_expired_pets'])
         settings['prioritize_expired_pets'] = bool(
@@ -452,7 +658,6 @@ def load_settings(character_key):
                 'Shortest duration first', 'Longest duration first',
                 'Inventory slot order'):
             settings['clock_priority'] = DEFAULT_SETTINGS['clock_priority']
-        settings_loaded_for = character_key
         summon_test = None
         summon_test_states.clear()
         paused = False
@@ -465,36 +670,9 @@ def load_settings(character_key):
         custom_pet_patterns = []
         summon_test = None
         summon_test_states.clear()
-        settings_loaded_for = character_key
         apply_settings_to_gui()
         refresh_custom_pattern_list()
         add_activity('Settings could not be loaded; defaults restored: %s' % error)
-
-
-def save_settings_file():
-    global settings
-    character_key = get_character_key()
-    path = get_settings_path(character_key)
-    if not path:
-        set_status('JOIN THE GAME BEFORE SAVING', COLOR_WARNING)
-        return False
-    settings = read_gui_settings()
-    folder = os.path.dirname(path)
-    temp_path = path + '.tmp'
-    try:
-        if not os.path.isdir(folder):
-            os.makedirs(folder)
-        with open(temp_path, 'w', encoding='utf-8') as settings_file:
-            json.dump(settings, settings_file, ensure_ascii=False, indent=2,
-                      sort_keys=True)
-            settings_file.write('\n')
-        os.replace(temp_path, path)
-        add_activity('Settings saved for %s.' % character_key[1])
-        return True
-    except (OSError, IOError, ValueError, TypeError) as error:
-        set_status('SETTINGS COULD NOT BE SAVED', COLOR_ERROR)
-        plugin_log('Settings save error: %s' % error)
-        return False
 
 
 def normalize_custom_pattern(value):
@@ -936,21 +1114,21 @@ def refresh_snapshot_gui(pets, clocks):
     QtBind.setText(
         gui, lbl_pet_count,
         fixed_width_text('<font color="%s">%d detected</font>' %
-                         (COLOR_TEXT, len(pets)), 235))
+                         (COLOR_TEXT, len(pets)), 245))
     QtBind.setText(
         gui, lbl_expired_count,
         fixed_width_text('<font color="%s">%d waiting</font>' %
                          (COLOR_ERROR if expired_count else COLOR_TEXT,
-                          expired_count), 235))
+                          expired_count), 245))
     QtBind.setText(
         gui, lbl_clock_count,
         fixed_width_text('<font color="%s">%d available</font>' %
                          (COLOR_SUCCESS if clocks else COLOR_WARNING,
-                          clock_count), 235))
+                          clock_count), 245))
     QtBind.setText(
         gui, lbl_last_scan,
         fixed_width_text('<font color="%s">%s</font>' %
-                         (COLOR_TEXT, time.strftime('%H:%M:%S')), 235))
+                         (COLOR_TEXT, time.strftime('%H:%M:%S')), 245))
 
     QtBind.clear(gui, lst_pets)
     if not pets:
@@ -1221,6 +1399,7 @@ def discord_clicked():
 
 def show_custom_pets_clicked():
     refresh_custom_pattern_list()
+    QtBind.cover(gui, [widget for widget, x, y in CUSTOM_PANEL_LAYOUT])
     for widget, x, y in CUSTOM_PANEL_LAYOUT:
         QtBind.move(gui, widget, x, y)
 
@@ -1228,6 +1407,7 @@ def show_custom_pets_clicked():
 def hide_custom_pets_clicked():
     for widget, unused_x, y in CUSTOM_PANEL_LAYOUT:
         QtBind.move(gui, widget, OFFSCREEN_X, y)
+    QtBind.uncover(gui)
 
 
 def add_custom_pattern_clicked():
@@ -1276,11 +1456,6 @@ def setting_changed(checked):
     if not settings.get('detect_expired_by_summon', False):
         summon_test_states.clear()
     refresh_custom_pattern_list()
-
-
-def save_clicked():
-    if save_settings_file():
-        set_status('SETTINGS SAVED', COLOR_SUCCESS)
 
 
 def scan_clicked():
@@ -1339,8 +1514,8 @@ def pause_clicked():
 
 
 def joined_game():
-    global settings_loaded_for, last_scan_time, pending_operation, summon_test
-    settings_loaded_for = None
+    global last_scan_time, pending_operation, summon_test
+    autosave.enter()
     last_scan_time = 0.0
     pending_operation = None
     summon_test = None
@@ -1350,8 +1525,7 @@ def joined_game():
 
 
 def disconnected():
-    global settings_loaded_for, pending_operation, last_scan_time, summon_test
-    settings_loaded_for = None
+    global pending_operation, last_scan_time, summon_test
     pending_operation = None
     summon_test = None
     summon_test_states.clear()
@@ -1418,14 +1592,11 @@ def handle_joymax(opcode, data):
 
 
 def event_loop():
-    global settings_loaded_for, last_scan_time
+    global last_scan_time
+    autosave.tick()
     try:
-        character_key = get_character_key()
-        if not character_key:
+        if autosave.file is None or not get_character_key():
             return
-        if settings_loaded_for != character_key:
-            load_settings(character_key)
-            last_scan_time = 0.0
 
         if summon_test:
             process_summon_test()
@@ -1463,7 +1634,142 @@ QtBind.append(gui, lst_pets, 'Join the game to inspect Pick Pets.')
 QtBind.append(gui, lst_activity, 'Automatic monitoring is disabled by default.')
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(pName, read_gui_settings, show_settings, still=apply_page)
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 I1ghjpoR9Qvlwt7ax8mKQH1JvtF_OOVqK-tyqgUprtURgIZb42WsUiyr2kll2cQXX-9ow2m0DQQOVSf_cfhDgQ
+# silkbot-seal: k1 puLhYw7WdCfgx2Fs6-A0C9srQrPgYpSFEj2h1BLixc2p-bCNThtf9Eb-LuKv3m_GfalFxPqoXADI4iyo4X1cNQ

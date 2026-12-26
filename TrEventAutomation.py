@@ -1,16 +1,263 @@
 # Name: TrEventAutomation
 # Description: Automatically exchanges supported event items through Event So-Ok and opens Silkroad Boxes.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FEventAutomation' (FEventAutomation.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the chosen event item and "Show detailed log" save themselves, one file per character
+# (before: never saved).
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrEventAutomation'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'AUTOMATION': 'TỰ ĐỘNG ĐỔI QUÀ',
+    'Event item:': 'Món sự kiện:',
+    'Jewel Box': 'Hộp trang sức (Jewel Box)',
+    'Pledge of Love': 'Trái tim (Pledge of Love)',
+    'Start Automatic': 'Bắt đầu',
+    'Stop': 'Dừng',
+    'Inventory Snapshot': 'Xem túi đồ',
+    'Open Silkroad Box': 'Mở Silkroad Box',
+    'LIVE STATUS': 'TRẠNG THÁI',
+    'Status: {}': 'Trạng thái: {}',
+    'Ready': 'Sẵn sàng',
+    'Event items: {}': 'Món sự kiện: {}',
+    'Unknown': 'chưa biết',
+    'So-Ok consumes up to the free slots.': 'Mỗi lần So-Ok đổi tối đa bằng số ô trống trong túi.',
+    'Capture all client packets': 'Ghi mọi gói tin của game',
+    'Capture all client packets: {}': 'Ghi mọi gói tin của game: {}',
+    'Start Record': 'Bắt đầu ghi',
+    'Stop and Save': 'Dừng và lưu',
+    'ACTIVITY LOG': 'NHẬT KÝ',
+    'Show detailed log': 'Hiện chi tiết',
+    'Left: {} | Right: {} | Pairs: {}': 'Trái: {} | Phải: {} | Cặp: {}',
+    'Jewel Boxes: {}': 'Hộp trang sức: {}',
+    'Inventory could not be read: {}': 'Không đọc được túi đồ: {}',
+    'Config folder was not found; recording could not be saved.': 'Không thấy thư mục Config, không lưu được bản ghi.',
+    'Packet recording is already active.': 'Đang ghi gói tin rồi.',
+    'Recording - exchange one {} manually': 'Đang ghi: hãy tự đổi một {}',
+    'Recording started. {}': 'Bắt đầu ghi. {}',
+    'No packet recording is active.': 'Không có bản ghi nào đang chạy.',
+    'Recording saved: {}': 'Đã lưu bản ghi: {}',
+    'Recording saved': 'Đã lưu bản ghi',
+    'Recording could not be saved': 'Không lưu được bản ghi',
+    'Recording error: {}': 'Lỗi khi ghi: {}',
+    'Recording error': 'Lỗi khi ghi',
+    'Automation stopped: {}': 'Đã dừng: {}',
+    'Silkroad Box stopped: {}': 'Đã dừng mở Silkroad Box: {}',
+    'Silkroad Box operation stopped: {}': 'Đã dừng mở Silkroad Box: {}',
+    'stopped by user': 'bạn đã bấm Dừng',
+    'Stop Event So-Ok automation first.': 'Hãy dừng việc đổi quà ở So-Ok trước.',
+    'Silkroad Box opening is already running.': 'Đang mở Silkroad Box rồi.',
+    'Silkroad Box not found': 'Không thấy Silkroad Box',
+    '{} was not found in the inventory.': 'Trong túi không có {}.',
+    'Opening Silkroad Boxes: {}': 'Đang mở Silkroad Box: {}',
+    'Silkroad Box automation started: count={}, slots={}.': 'Bắt đầu mở Silkroad Box: {} hộp, ở ô {}.',
+    'all packets sent ({} total)': 'đã mở hết ({} hộp)',
+    'packet error: {}': 'lỗi gửi gói tin: {}',
+    'Silkroad Box packets sent: {}/{}': 'Đã mở Silkroad Box: {}/{}',
+    'Silkroad Box used: slot={}, packet={} ({}/{})': 'Đã mở Silkroad Box: ô {}, gói tin {} ({}/{})',
+    'Automation is already running.': 'Đang chạy rồi.',
+    'Event So-Ok not found': 'Không thấy NPC So-Ok',
+    'Event So-Ok is not nearby. Move next to the NPC and try again.': 'Không thấy NPC So-Ok ở gần. Hãy tới sát NPC rồi bấm lại.',
+    '{} pair/item not found': 'Không có {}',
+    'Not enough {} items: {}': 'Không đủ {}: {}',
+    'A free inventory slot is required': 'Cần ít nhất một ô trống trong túi',
+    'No free slots. So-Ok exchanges up to the number of free slots.': 'Túi hết ô trống. So-Ok chỉ đổi được bằng số ô trống.',
+    'Automation started': 'Đã bắt đầu',
+    'Automation started: mode={}, UID={}, {}, free slots={}': 'Bắt đầu đổi: {}, NPC {}, {}, ô trống {}',
+    'Event So-Ok left the visible area': 'không còn thấy NPC So-Ok',
+    'Waiting for reward and inventory update': 'Chờ nhận quà',
+    'retry close error: {}': 'lỗi khi đóng NPC: {}',
+    'Retrying Pledge of Love: {}/{}': 'Thử đổi lại trái tim: {}/{}',
+    'Pledge of Love did not decrease; retry {}/{} queued.': 'Trái tim chưa giảm, sẽ thử lại {}/{}.',
+    '{} count did not decrease after {} attempt(s)': '{} không giảm sau {} lần thử',
+    'Event So-Ok left the visible area before retry': 'không còn thấy NPC So-Ok khi thử lại',
+    'No Pledge of Love pairs remaining before retry': 'không còn cặp trái tim nào để thử lại',
+    'not enough free slots before retry ({}/{})': 'không đủ ô trống để thử lại ({}/{})',
+    'Starting Pledge of Love retry {}/{}': 'Đang thử đổi lại trái tim {}/{}',
+    'NPC close error: {}': 'lỗi khi đóng NPC: {}',
+    'NPC closed; waiting to sort inventory': 'Đã đóng NPC, chờ xếp túi đồ',
+    'inventory sorting timeout': 'xếp túi đồ quá lâu',
+    'Inventory sorting completed after {} ms of inactivity.': 'Đã xếp xong túi đồ sau {} ms.',
+    'Empty-slot retry sort_inventory(): {}': 'Xếp lại túi để có ô trống: {}',
+    'empty-slot retry sort error: {}': 'lỗi khi xếp lại túi: {}',
+    'Waiting for retry inventory sort to finish': 'Chờ xếp lại túi đồ xong',
+    'No {} pairs/items remaining': 'không còn {}',
+    'No free slots; retrying inventory sort': 'Hết ô trống, xếp lại túi đồ',
+    'No free slots after sorting; a second inventory sort will run in 2 seconds.': 'Xếp xong vẫn hết ô trống, 2 giây nữa xếp lại lần hai.',
+    'not enough free slots after retry sort ({}/{})': 'xếp lại xong vẫn không đủ ô trống ({}/{})',
+    'Preparing the next packet sequence': 'Chuẩn bị lần đổi tiếp theo',
+    'Snapshot: {} occupied item slots, {}': 'Túi đồ: {} ô có đồ, {}',
+    '{} decreased ({} -> {}); inventory sort queued.': '{} đã giảm ({} -> {}), sẽ xếp túi đồ.',
+    'Post-exchange sort_inventory(): {}': 'Xếp túi đồ sau khi đổi: {}',
+    'sort_inventory error: {}': 'Lỗi khi xếp túi đồ: {}',
+    'Inventory changed; {} -> {}': 'Túi đồ thay đổi: {} -> {}',
+    'AUTO succeeded: {} {} exchanges consumed (cycle {}).': 'Đổi thành công: {} {} (vòng {}).',
+    'Exchange complete; closing the NPC': 'Đổi xong, đang đóng NPC',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import json
 import os
 import struct
@@ -19,7 +266,7 @@ import webbrowser
 
 
 pName = 'FEventAutomation'
-pVersion = '1.0'
+pVersion = '1.2'
 SHOW_PACKET_RECORDER = False
 DISCORD_URL = ''
 
@@ -37,79 +284,41 @@ def fixed_width_text(content, width):
         '<tr><td>{1}</td></tr></table>'
     ).format(width, content)
 
-QtBind.createLabel(
-    gui, u'<font color="%s" size="4"><b>💎 %s</b></font>' %
-    (COLOR_PRIMARY, pName), 12, 6)
-QtBind.createLabel(
-    gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 174, 12)
-QtBind.createLabel(
-    gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' %
-    COLOR_PRIMARY, 565, 11)
-QtBind.createLineEdit(gui, '', 12, 32, 696, 1)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
 
-QtBind.createLabel(
-    gui, '<font color="%s"><b>▶ AUTOMATION</b></font>' % COLOR_PRIMARY,
-    12, 57)
-QtBind.createLabel(gui, 'Event item:', 12, 83)
-cmbEventItem = QtBind.createCombobox(gui, 105, 79, 190, 22)
+QtBind.createLabel(gui, '<b>AUTOMATION</b>', 10, 50)
+QtBind.createLabel(gui, 'Event item:', 10, 79)
+cmbEventItem = QtBind.createCombobox(gui, 125, 76, 215, 22)
 QtBind.append(gui, cmbEventItem, 'Jewel Box')
 QtBind.append(gui, cmbEventItem, 'Pledge of Love')
-btnAutoStart = QtBind.createButton(
-    gui, 'auto_start_clicked', '▶  Start Automatic', 12, 110)
-btnAutoStop = QtBind.createButton(
-    gui, 'auto_stop_clicked', '■  Stop', 147, 110)
-btnSnapshot = QtBind.createButton(
-    gui, 'snapshot_clicked', '↻  Inventory Snapshot', 225, 110)
-btnOpenSilkroadBox = QtBind.createButton(
-    gui, 'open_silkroad_box_clicked', 'Open Silkroad Box', 12, 138)
+btnAutoStart = QtBind.createButton(gui, 'auto_start_clicked', 'Start Automatic', 10, 108)
+btnAutoStop = QtBind.createButton(gui, 'auto_stop_clicked', 'Stop', 125, 108)
+btnSnapshot = QtBind.createButton(gui, 'snapshot_clicked', 'Inventory Snapshot', 210, 108)
+btnOpenSilkroadBox = QtBind.createButton(gui, 'open_silkroad_box_clicked', 'Open Silkroad Box', 10, 138)
 
-QtBind.createLineEdit(gui, '', 370, 57, 1, 110)
-QtBind.createLabel(
-    gui, '<font color="%s"><b>● LIVE STATUS</b></font>' % COLOR_PRIMARY,
-    390, 57)
-lblStatus = QtBind.createLabel(
-    gui, fixed_width_text('<font color="#6f7782">Status: Ready</font>', 318),
-    390, 83)
-lblCount = QtBind.createLabel(
-    gui, fixed_width_text('Event items: Unknown', 318), 390, 106)
-QtBind.createLabel(
-    gui, '<font color="%s">So-Ok consumes up to the free slots.</font>' %
-    COLOR_MUTED, 390, 131)
+QtBind.createLineEdit(gui, '', 365, 50, 1, 115)
+QtBind.createLabel(gui, '<b>LIVE STATUS</b>', 390, 50)
+lblStatus = QtBind.createLabel(gui, fixed_width_text('Status: Ready', 370), 390, 79)
+lblCount = QtBind.createLabel(gui, fixed_width_text('Event items: Unknown', 370), 390, 108)
+QtBind.createLabel(gui, 'So-Ok consumes up to the free slots.', 390, 138)
 
-QtBind.createLineEdit(gui, '', 12, 167, 696, 1)
+QtBind.createLineEdit(gui, '', 10, 175, 750, 1)
 chkCaptureAll = None
 btnRecord = None
 btnStop = None
 
 if SHOW_PACKET_RECORDER:
-    QtBind.createLabel(
-        gui, '<font color="%s"><b>◆ PACKET RECORDER</b></font>' % COLOR_PRIMARY,
-        12, 179)
-    chkCaptureAll = QtBind.createCheckBox(
-        gui, 'capture_all_changed', 'Capture all client packets', 12, 202)
+    chkCaptureAll = QtBind.createCheckBox(gui, 'capture_all_changed', 'Capture all client packets', 125, 183)
     QtBind.setChecked(gui, chkCaptureAll, True)
-    btnRecord = QtBind.createButton(
-        gui, 'record_clicked', '●  Start Record', 220, 200)
-    btnStop = QtBind.createButton(
-        gui, 'stop_clicked', '■  Stop & Save', 330, 200)
-    log_header_y = 236
-    log_list_y = 258
-    log_list_height = 41
-    log_checkbox_y = 202
-else:
-    log_header_y = 179
-    log_list_y = 201
-    log_list_height = 98
-    log_checkbox_y = 177
+    btnRecord = QtBind.createButton(gui, 'record_clicked', 'Start Record', 330, 182)
+    btnStop = QtBind.createButton(gui, 'stop_clicked', 'Stop and Save', 430, 182)
 
-chkLog = QtBind.createCheckBox(
-    gui, 'log_changed', 'Show detailed log', 570, log_checkbox_y)
+QtBind.createLabel(gui, '<b>ACTIVITY LOG</b>', 10, 184)
+chkLog = QtBind.createCheckBox(gui, 'log_changed', 'Show detailed log', 640, 183)
 QtBind.setChecked(gui, chkLog, True)
-QtBind.createLabel(
-    gui, '<font color="%s"><b>▣ ACTIVITY LOG</b></font>' % COLOR_PRIMARY,
-    12, log_header_y)
-lstEvents = QtBind.createList(
-    gui, 12, log_list_y, 696, log_list_height)
+lstEvents = QtBind.createList(gui, 10, 212, 750, 205)
 
 
 IMPORTANT_CLIENT_OPCODES = set([
@@ -410,7 +619,7 @@ def _event(text):
 def _set_status(text):
     QtBind.setText(
         gui, lblStatus,
-        fixed_width_text('Status: ' + str(text), 318))
+        fixed_width_text('Status: ' + str(text), 370))
 
 
 def discord_clicked():
@@ -427,7 +636,7 @@ def _update_count(state, mode=None):
     text = 'Unknown' if state is None else _state_text(state, mode)
     QtBind.setText(
         gui, lblCount,
-        fixed_width_text(text, 318))
+        fixed_width_text(text, 370))
 
 
 def _record_packet(direction, opcode, data):
@@ -946,6 +1155,7 @@ def _run_due_sort():
 def event_loop():
     global last_inventory, last_exchange_state
     global auto_stage, auto_due_ms, auto_cycles, auto_start_state
+    autosave.tick()
     _run_due_sort()
     _run_auto()
     _run_silkroad_box()
@@ -1026,9 +1236,163 @@ def handle_joymax(opcode, data):
     return True
 
 
+def joined_game():
+    autosave.enter()
+
+
+EVENT_ITEMS = ['Jewel Box', 'Pledge of Love']  # as in the box "Event item"
+
+
+def read_settings():
+    return {
+        'event_item': QtBind.text(gui, cmbEventItem),
+        'detailed_log': QtBind.isChecked(gui, chkLog),
+    }
+
+
+def show_settings(data):
+    item = data.get('event_item')
+    QtBind.setIndex(gui, cmbEventItem, EVENT_ITEMS.index(item) if item in EVENT_ITEMS else 0)
+    QtBind.setChecked(gui, chkLog, bool(data.get('detailed_log', True)))
+
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave('TrEventAutomation', read_settings, show_settings)
+
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 CaUd12gavsoRgRyaumEoGUL760Z2JWE0JnQb9bP_uAsMXivncRDbztQD2WdqV3w0_WU-KILv1bID3c3wUSE-Lw
+# silkbot-seal: k1 1b5yh8pmNx5oubh9ZBjFHHFAwIiUe2RbnBebkX1kisdsbH8zc8Rtwlv017eBulnmgEfW3E8i3I2Mm4l99qDfAQ

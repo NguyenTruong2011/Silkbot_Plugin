@@ -1,7 +1,7 @@
 # Name: TrBattleofInfinity
 # Description: Battle of Infinity (Battlefield of Infinity): registers at the Arena Manager, takes the morph, fights the stages, picks the rewards, again until the day's entries are used.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition (S69, 2026-12-05) of the phBot plugin 'Battle of Infinity' 1.11 (BattleofInfinity.py, first
 # written by Bunker141, github.com/Bunker141/Phbot-Plugins). Silkbot's phBot compatibility layer runs it.
@@ -14,6 +14,10 @@
 # - registration refused 3 times in a row: tried again every 60 s instead of every 4 s (not for "the party master
 #   must enter first");
 # - NPCs and morphstones are also found by their game code, and only one is used.
+# - 1.1 (2026-12-26): the settings save themselves, per character: 1 s after the last change the file
+#   User\PyPlugins\Battle of Infinity\<server>_<character>.json is written, only when something really changed.
+#   Level and morph are saved too (before: never, and everything else only with Start). What the plugin ticks by
+#   itself (by level, solo -> party, "BOI" in a script, finished) is not taken for the player's choice.
 # Not in Silkbot: phBot profiles, so "Party mode profile" and "Training profile" do nothing (one log line).
 # Script command, as in phBot: BOI,solo,A / BOI,party,B (walk / town scripts).
 
@@ -30,12 +34,16 @@ import random
 from operator import add, sub
 
 name = 'Battle of Infinity'
-version = 1.0  # S69: Silkbot numbers its plugins from 1.0 (the phBot original was 1.11)
+version = 1.1  # S69: Silkbot numbers its plugins from 1.0 (the phBot original was 1.11)
 NewestVersion = 0
 RegRefusals = 0  # S69: registrations refused in a row
 RegSlowDelay = 60000  # S69: ms between tries after 3 refusals in a row
 SavedArea = None  # S69: the training area before the plugin moved it into the arena
 path = get_config_dir() + name + "\\"
+
+# S69 (2026-12-26): settings that save themselves, see SilkbotAutosave
+PlayerChoice = None   # (level, morph) the player ticked; None = never chosen: by level
+PluginChoice = None   # (level, morph) the plugin ticked by itself; not saved
 
 Started = False
 Registering = False
@@ -114,6 +122,9 @@ buttonStartStop = QtBind.createButton(gui, 'button_start', '  Start  ', 10, 240)
 
 RegCheckBoxes = [cbxSolo71to80,cbxPT71to80,cbxSolo81to90,cbxPT81to90,cbxSolo91to100,cbxPT91to100,cbxSolo101to110,cbxPT101to110]
 MorphCheckBoxes = [cbxYeoha,cbxSeiren,cbxNiyaShaman,cbxSlaveWatcher,cbxDemonShaitan,cbxImhotep,cbxNephthys,cbxTombSnakeLady]
+# S69: how they are called in the settings file, in the same order
+RegNames = ['Solo 71-80','Party 71-80','Solo 81-90','Party 81-90','Solo 91-100','Party 91-100','Solo 101-110','Party 101-110']
+MorphNames = ['Yeoha','Seiren','Niya Shaman','Slave Watcher','Demon Shaitan','Imhotep','Nephthys','Tomb Snake Lady']
 
 #type checkboxes
 def cbxSolo71to80_clicked(checked):
@@ -233,8 +244,9 @@ def button_start():
 		log('Plugin: There is an update avaliable for [%s]!' % name)
 	if Started == False:
 		if OptionsSelected():
-			if Online():
-				SaveConfig()
+			if not get_character_data():  # S69: before, an error in the log
+				log('Plugin: Enter the game first')
+				return
 			Started = True
 			QtBind.setText(gui,buttonStartStop,'  Stop  ')
 			if WheresWaldo():
@@ -628,6 +640,7 @@ def BOI(args):
 			QtBind.setChecked(gui,cbxNephthys,True)
 		if morph == 'B':
 			QtBind.setChecked(gui,cbxTombSnakeLady,True)
+	NotePluginChoice()  # S69: the script's choice, the player's saved one stays
 	log('Plugin: Setting Battle of infinity settings')
 	Timer(1.0, button_start, ()).start()
 	return 0
@@ -661,6 +674,7 @@ def ChangetoParty():
 	elif lvl >= 101 and lvl <= 110:
 		QtBind.setChecked(gui,cbxPT101to110,True)
 		QtBind.setChecked(gui,cbxNephthys,True)
+	NotePluginChoice()  # S69: solo is done for today, the player's saved choice stays
 
 
 def ReturntoTraining():
@@ -669,6 +683,7 @@ def ReturntoTraining():
 		log('Plugin: Returning to training area')
 		ClearGUI('Morph',None)
 		ClearGUI('Reg',None)
+		NotePluginChoice()  # S69
 		Started = False
 		Attacking = False
 		Registering = False
@@ -751,6 +766,7 @@ def teleported():
 
 def event_loop():
 	global DelayCounter
+	autosave.tick()  # S69
 	if Started and Attacking:
 		DelayCounter += 500
 		if DelayCounter >= SkillDelay:
@@ -884,16 +900,31 @@ def Online():
 		return False
 
 def joined_game():
-	Timer(4.0, loadDefaults, ()).start()
+	autosave.enter()  # S69
 
 
-def GetConfig():
-	return path + get_character_data()['server'] + "_" + get_character_data()['name'] + ".json"
+# ---- S69 (2026-12-26, user): settings per character that save themselves ----
+def CurrentChoice():
+	reg = [n for n, cbx in zip(RegNames, RegCheckBoxes) if QtBind.isChecked(gui,cbx)]
+	morph = [n for n, cbx in zip(MorphNames, MorphCheckBoxes) if QtBind.isChecked(gui,cbx)]
+	return (reg[0] if reg else '', morph[0] if morph else '')
 
-def SaveConfig():
+def NotePluginChoice():
+	# The plugin ticked level / morph by itself: not the player's choice, never saved as such.
+	global PluginChoice
+	PluginChoice = CurrentChoice()
+
+def Number(box, key, default):
+	# A box that is empty or half typed keeps the number of the file.
+	try:
+		return int(QtBind.text(gui,box))
+	except ValueError:
+		return (autosave.saved or {}).get(key, default)
+
+def ReadSettings():
 	data = {}
-	data["AttackRadius"] = int(QtBind.text(gui,txtRadius))
-	data["PartyAmount"] = int(QtBind.text(gui,txtPartyMembers))
+	data["AttackRadius"] = Number(txtRadius, "AttackRadius", 40)
+	data["PartyAmount"] = Number(txtPartyMembers, "PartyAmount", 1)
 	data["PartyMode"] = QtBind.isChecked(gui,cbxChange)
 	data["PartyProfile"] = QtBind.text(gui,txtPartyProfile)
 	data["Finished"] = QtBind.isChecked(gui,cbxFinished)
@@ -901,37 +932,47 @@ def SaveConfig():
 	data["Terminate"] = QtBind.isChecked(gui,cbxTerminate)
 	data["UseHighSkills"] = QtBind.isChecked(gui,cbxUseHighSkills)
 	data["RandomTarget"] = QtBind.isChecked(gui,cbxRandomTarget)
-	with open(GetConfig(),"w") as f:
-		f.write(json.dumps(data, indent=4))
-	log("Plugin: configs has been saved")
+	choice = CurrentChoice()
+	if choice == PluginChoice:
+		choice = PlayerChoice
+	if choice is not None:
+		data["Level"], data["Morph"] = choice
+	return data
 
-def LoadConfigs():
-	if os.path.exists(GetConfig()):
-		data = {}
-		with open(GetConfig(),"r") as f:
-			data = json.load(f)
-		if "AttackRadius" in data:
-			QtBind.setText(gui,txtRadius,str(data["AttackRadius"]))
-		if "PartyAmount" in data:
-			QtBind.setText(gui,txtPartyMembers,str(data["PartyAmount"]))
-		if "PartyMode" in data:
-			QtBind.setChecked(gui,cbxChange,data["PartyMode"])
-		if "PartyProfile" in data:
-			QtBind.setText(gui,txtPartyProfile,data["PartyProfile"])
-		if "Finished" in data:
-			QtBind.setChecked(gui,cbxFinished,data["Finished"])
-		if "TrainingAreaProfile" in data:
-			QtBind.setText(gui,txtFinishedProfile,data["TrainingAreaProfile"])
-		if "Terminate" in data:
-			QtBind.setChecked(gui,cbxTerminate,data["Terminate"])
-		if "UseHighSkills" in data:
-			QtBind.setChecked(gui,cbxUseHighSkills,data["UseHighSkills"])
-		if "RandomTarget" in data:
-			QtBind.setChecked(gui,cbxRandomTarget,data["RandomTarget"])
+def ShowSettings(data):
+	global PlayerChoice, PluginChoice
+	QtBind.setText(gui,txtRadius,str(data.get("AttackRadius",40)))
+	QtBind.setText(gui,txtPartyMembers,str(data.get("PartyAmount",1)))
+	QtBind.setChecked(gui,cbxChange,data.get("PartyMode",False))
+	QtBind.setText(gui,txtPartyProfile,data.get("PartyProfile",""))
+	QtBind.setChecked(gui,cbxFinished,data.get("Finished",False))
+	QtBind.setText(gui,txtFinishedProfile,data.get("TrainingAreaProfile",""))
+	QtBind.setChecked(gui,cbxTerminate,data.get("Terminate",False))
+	QtBind.setChecked(gui,cbxUseHighSkills,data.get("UseHighSkills",False))
+	QtBind.setChecked(gui,cbxRandomTarget,data.get("RandomTarget",False))
+	PlayerChoice = (data["Level"], data["Morph"]) if "Level" in data and "Morph" in data else None
+	PluginChoice = None
+	ClearGUI('Morph',None)
+	ClearGUI('Reg',None)
+	if PlayerChoice:
+		# level first: a morph can only be ticked beside its level
+		if PlayerChoice[0] in RegNames:
+			QtBind.setChecked(gui,RegCheckBoxes[RegNames.index(PlayerChoice[0])],True)
+		if PlayerChoice[1] in MorphNames:
+			QtBind.setChecked(gui,MorphCheckBoxes[MorphNames.index(PlayerChoice[1])],True)
+	else:
+		LevelChoice()
+		NotePluginChoice()
 
-#reloading
-def loadDefaults():
-	LoadConfigs()
+def NotePlayerChoice():
+	# The page stands still and shows something else than the plugin ticked: the player's own choice.
+	global PlayerChoice, PluginChoice
+	choice = CurrentChoice()
+	if choice != PluginChoice:
+		PlayerChoice = choice
+		PluginChoice = None
+
+def LevelChoice():
 	lvl =  get_character_data()['level']
 	if lvl >= 71 and lvl <= 80:
 		QtBind.setChecked(gui,cbxSolo71to80,True)
@@ -973,7 +1014,139 @@ def Terminate():
 	terminate('Battle of Infinity finished')
 
 
-Timer(1.0, loadDefaults, ()).start()
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+autosave = SilkbotAutosave(name, ReadSettings, ShowSettings, still=NotePlayerChoice)
+
 log('Plugin: [%s] Version %s Loaded' % (name,version))
 
 
@@ -987,4 +1160,4 @@ if not os.path.exists(path):
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 Y5f1eTuvb44hXTW3DRmvupSbAzzZdxwdqudfBMuLPzwYj3MnJPFt4kq9YMiHzuMLx_I66EW46Ecf6X7acp6fYA
+# silkbot-seal: k1 VlFAf98EUxycVsvVAFruRLaqzWZJIdi22lSAHmb9cXhO21QYbJOa5oKA6NkH1pdf8oOG8t_gdrFyVPkHpvoK3g

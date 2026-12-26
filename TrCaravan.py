@@ -1,16 +1,300 @@
 # Name: TrCaravan
 # Description: Auto-Caravan / job route runner with full UI dashboard.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'xCaravan' (xCaravan.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# They are in User\PyPlugins\xCaravan now; the old file is read while there is no new one.
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrCaravan'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'ENABLE PLUGIN': 'BẬT PLUGIN',
+    'Start bot after': 'Xong thì Start Bot',
+    'Unequip after': 'Xong thì cởi đồ nghề',
+    'Recall after': 'Xong thì reverse về điểm recall',
+    'Death after': 'Xong thì reverse về nơi chết',
+    'Role:': 'Nghề:',
+    'Thief': 'Cướp',
+    'Hunter': 'Bảo tiêu',
+    'Trader': 'Thương nhân',
+    'Goods item': 'Tên hàng',
+    'Run at': 'Chạy khi có',
+    'Scan (ms)': 'Xem túi mỗi (ms)',
+    'Job suit': 'Đồ nghề',
+    'Min boxes': 'Số hàng tối thiểu',
+    'Route TPs': 'Số lần dịch chuyển',
+    'Action (ms)': 'Giãn cách thao tác (ms)',
+    'Scan': 'Xem túi',
+    'START': 'BẮT ĐẦU',
+    'STOP': 'DỪNG',
+    'Run script': 'Chạy script',
+    'Reverse now': 'Reverse ngay',
+    'Reset': 'Đặt lại',
+    'Box: not read': 'Hàng: chưa xem',
+    'Suit: not read': 'Đồ nghề: chưa xem',
+    'Status: {}': 'Trạng thái: {}',
+    'loading…': 'đang tải…',
+    'Goods/h: {}': 'Hàng/giờ: {}',
+    'Next: {}': 'Chuyến tới: {}',
+    'Runs: {}': 'Chuyến: {}',
+    'Avg: {}': 'TB: {}',
+    'Best: {}': 'Nhanh nhất: {}',
+    'Stones: {}': 'Đá: {}',
+    'Arena: {}': 'Xu Arena: {}',
+    'Gold: {}': 'Vàng: {}',
+    'Up: {}': 'Đã chạy: {}',
+    '{} ({}/h)': '{} ({}/giờ)',
+    'in route': 'đang đi',
+    'off': 'tắt',
+    'locked': 'đang khóa',
+    'after 1st run': 'sau chuyến đầu',
+    'pouch full': 'túi đầy',
+    '{}/{} ({}/{} stacks)': 'Hàng: {}/{} ({}/{} ô)',
+    '{}/{} ({}/{} stacks) · {}': 'Hàng: {}/{} ({}/{} ô) · Pet {}',
+    'pouch unavailable': 'Không đọc được túi hàng nghề',
+    'pouch unavailable · {}': 'Không đọc được túi hàng nghề · Pet {}',
+    'Suit: already worn ({})': 'Đồ nghề: đang mặc ({})',
+    'Suit: worn ({})': 'Đồ nghề: đang mặc ({})',
+    'Suit: not found': 'Đồ nghề: không thấy',
+    'Suit: equipping ({})': 'Đồ nghề: đang mặc vào ({})',
+    'Suit: not worn': 'Đồ nghề: chưa mặc',
+    'Suit: no empty slot': 'Đồ nghề: túi hết ô trống',
+    'Suit: unequipping': 'Đồ nghề: đang cởi',
+    'Suit: slot {} {}': 'Đồ nghề: ô {} {}',
+    'slot 8': 'ô 8',
+    'monitoring': 'đang theo dõi',
+    'disabled': 'đang tắt',
+    'stopped': 'đã dừng',
+    'no hunter script': 'chưa có script Bảo tiêu',
+    'no trader script': 'chưa có script Thương nhân',
+    'waiting for transport to be terminated': 'chờ cất xe',
+    'waiting for Caravan Bugle': 'chờ tù và gọi xe',
+    'waiting for transport at settle': 'chờ xe ở điểm trả hàng',
+    'active: {}': 'đang chạy: {}',
+    'trade lockdown {}s': 'khóa buôn {} giây',
+    'idle · bot not running · next scan {}s': 'chờ · bot chưa chạy · xem túi sau {} giây',
+    'idle · next scan {}s': 'chờ · xem túi sau {} giây',
+    'waiting after suit {} ms': 'chờ sau khi mặc đồ {} ms',
+    'settling after sort {} ms': 'chờ sau khi xếp túi {} ms',
+    'waiting for reverse teleport {} ms': 'chờ reverse dịch chuyển {} ms',
+    'waiting for suit unequip {} ms': 'chờ cởi đồ nghề {} ms',
+    'get_training_area unavailable; falling back to bot-status only.': 'Không đọc được bãi train, chỉ dùng trạng thái bot.',
+    'Item moved: {} slot {} -> {}': 'Đã chuyển {}: ô {} -> {}',
+    'Job suit not found. Filter: {}': 'Không thấy đồ nghề có tên chứa: {}',
+    'No empty inventory slot to unequip suit.': 'Túi hết ô trống, không cởi được đồ nghề.',
+    'Hunter script is not loaded yet.': 'Chưa có script Bảo tiêu.',
+    'Trader script is not loaded yet.': 'Chưa có script Thương nhân.',
+    'Falling back to normal return scroll so bot can resume training.': 'Dùng cuộn về thành thường để bot quay lại train.',
+    'Fallback start_script failed: {}': 'Không chạy được script dự phòng: {}',
+    'Fallback use_return_scroll failed: {}': 'Không dùng được cuộn về thành: {}',
+    'Last-resort fallback: starting bot in place so attacking can engage.': 'Bật bot ngay tại chỗ để nhân vật đánh tiếp.',
+    'Last-resort start_bot failed: {}': 'Không bật được bot: {}',
+    'Inventory sorted: holding {} ms before reverse return.': 'Đã xếp túi, chờ {} ms rồi reverse.',
+    'Reverse return scroll failed: {}': 'Không dùng được cuộn reverse: {}',
+    'Reverse return scroll used: waiting for teleport to land.': 'Đã dùng cuộn reverse, chờ dịch chuyển.',
+    'Reverse return scroll could not be used; falling back.': 'Không dùng được cuộn reverse, chuyển cách khác.',
+    'Reverse return hard timeout reached; firing fallback now.': 'Reverse quá lâu, chuyển cách khác.',
+    'Return script failed: {}': 'Không chạy được script về thành: {}',
+    'Return scroll API failed: {}': 'Không dùng được cuộn về thành: {}',
+    'Return scroll attempt {}/{} issued.': 'Dùng cuộn về thành lần {}/{}.',
+    'Limit reached: {}. Returning to town.': 'Đã đủ {} hàng, về thành.',
+    'Job suit just equipped. Waiting 20 seconds before script starts.': 'Vừa mặc đồ nghề, chờ 20 giây rồi chạy script.',
+    'Trader packet sent: {}': 'Thương nhân: đã gửi lệnh {}',
+    'Trader packet failed ({}): {}': 'Thương nhân: lỗi khi gửi lệnh {}: {}',
+    'Trader: transport summoned, talking to start NPC. Lockdown ON.': 'Thương nhân: đã gọi xe, nói chuyện với NPC nhận hàng. Bật khóa buôn.',
+    'Trader: at settle NPC, holding before settle.': 'Thương nhân: đã tới NPC trả hàng, chờ một chút.',
+    'Trader: settle close fired. Lockdown OFF.': 'Thương nhân: đã trả hàng. Tắt khóa buôn.',
+    'Job suit not detected before script start; re-equipping.': 'Chưa thấy đồ nghề trên người, mặc lại.',
+    'Job suit could not be equipped; aborting route.': 'Không mặc được đồ nghề, bỏ chuyến này.',
+    'Caravan script started.': 'Đã chạy script đi buôn.',
+    'Reverse return armed: will trigger after script ends.': 'Sẽ reverse sau khi script xong.',
+    'Caravan script could not start: {}': 'Không chạy được script đi buôn: {}',
+    'Reverse return: {} boxes left. Resuming bot at recall point.': 'Reverse: còn {} hàng, bật lại bot ở điểm recall.',
+    'Jangan check: {} boxes left. Keeping suit on (Unequip when done disabled).': 'Còn {} hàng, vẫn mặc đồ nghề (không tích cởi đồ).',
+    'Jangan check: {} boxes left. Suit will be unequipped and bot started after 20 seconds.': 'Còn {} hàng, 20 giây nữa cởi đồ nghề và bật bot.',
+    'Bot started.': 'Đã bật bot.',
+    'Bot could not start: {}': 'Không bật được bot: {}',
+    'Bot started at recall point after reverse return.': 'Đã bật bot ở điểm recall sau khi reverse.',
+    'Manual reverse: stopping bot and using reverse return scroll.': 'Reverse bằng tay: dừng bot và dùng cuộn reverse.',
+    'Reverse return scroll used. Bot will resume at recall point.': 'Đã dùng cuộn reverse, bot chạy tiếp ở điểm recall.',
+    'Bot started (will engage after teleport completes).': 'Đã bật bot (đánh sau khi dịch chuyển xong).',
+    'start_bot failed: {}': 'Không bật được bot: {}',
+    'Reverse return scroll could not be used (no scroll or no recall point).': 'Không dùng được cuộn reverse (hết cuộn hoặc chưa có điểm recall).',
+    'Join scan: {} boxes (limit {}).': 'Xem túi khi vào game: {} hàng (chạy khi có {}).',
+    'Join scan failed: {}': 'Lỗi khi xem túi: {}',
+    '[lockdown] teleport ignored': 'Đang khóa buôn, bỏ qua lần dịch chuyển này.',
+    'Reverse return teleport landed.': 'Reverse xong.',
+    'Gate teleport during route ignored (waiting for reverse return).': 'Bỏ qua lần dịch chuyển qua cổng (đang chờ reverse).',
+    'Route teleport count: {}/{}': 'Số lần dịch chuyển trên đường: {}/{}',
+    'Return scroll never teleported after {} attempts. Restarting bot in place so attacking can engage.': 'Dùng cuộn về thành {} lần không được, bật lại bot tại chỗ.',
+    "Return scroll didn't teleport yet; retrying.": 'Cuộn về thành chưa dịch chuyển, thử lại.',
+    'Reverse teleport callback timed out; resuming bot anyway.': 'Chờ reverse quá lâu, vẫn bật lại bot.',
+    'handle_chat error: {}': 'Lỗi khi đọc chat: {}',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import json
 import os
 import struct
@@ -18,30 +302,14 @@ import time
 import webbrowser
 
 GITHUB_URL = 'https://github.com/NguyenTruong2011/Silkbot_Stable'
-GITHUB_BTN_STYLE = (
-    'QPushButton{background:#ffd54a;color:#222;font-weight:bold;'
-    'border:1px solid #8b6b00;border-radius:6px;padding:2px 10px;}'
-    'QPushButton:hover{background:#ffe27a;}'
-)
-
 def btn_github_clicked():
     try:
         webbrowser.open(GITHUB_URL)
     except Exception:
         pass
 
-def _try_style_github(btn):
-    for fn_name in ('setStyleSheet', 'setStylesheet', 'setStyle'):
-        fn = getattr(QtBind, fn_name, None)
-        if callable(fn):
-            try:
-                fn(gui, btn, GITHUB_BTN_STYLE)
-                return
-            except Exception:
-                pass
-
 pName = 'xCaravan'
-pVersion = '1.0'
+pVersion = '1.2'
 pAuthor = 'Silkbot'
 pUrl = 'https://raw.githubusercontent.com/Vette1123/phbot-plugins/main/xCaravan.py'
 # GitHub: https://github.com/Vette1123
@@ -55,63 +323,62 @@ BOX_NAME_ALIASES = {
 
 gui = QtBind.init(__name__, pName)
 
-_PAD = ' ' * 160
+_PAD = _STAT_PAD = ''
 
-QtBind.createLabel(gui, '🚛  xCaravan  —  Auto Caravan  ' + ('═' * 80), 12, 8)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
+btnGithub = QtBind.createButton(gui, 'btn_github_clicked', 'Silkbot', 575, 8)
 
-chkEnabled = QtBind.createCheckBox(gui, 'cbx_enabled_clicked', '🟢  ENABLE  PLUGIN  🟢', 12, 30)
-chkStartBotAfter = QtBind.createCheckBox(gui, 'cbx_start_bot_after_clicked', '🤖 Start bot after', 200, 30)
-chkUnequipAfter = QtBind.createCheckBox(gui, 'cbx_unequip_after_clicked', '🧺 Unequip after', 345, 30)
-chkReverseAfter = QtBind.createCheckBox(gui, 'cbx_reverse_after_clicked', '🌀 Recall after', 480, 30)
-chkReverseDeath = QtBind.createCheckBox(gui, 'cbx_reverse_death_clicked', '💀 Death after', 595, 30)
+chkEnabled = QtBind.createCheckBox(gui, 'cbx_enabled_clicked', 'ENABLE PLUGIN', 10, 48)
+chkStartBotAfter = QtBind.createCheckBox(gui, 'cbx_start_bot_after_clicked', 'Start bot after', 165, 48)
+chkUnequipAfter = QtBind.createCheckBox(gui, 'cbx_unequip_after_clicked', 'Unequip after', 325, 48)
+chkReverseAfter = QtBind.createCheckBox(gui, 'cbx_reverse_after_clicked', 'Recall after', 10, 72)
+chkReverseDeath = QtBind.createCheckBox(gui, 'cbx_reverse_death_clicked', 'Death after', 325, 72)
 
-QtBind.createLabel(gui, '🎭 Role:', 12, 56)
-chkRouteThief = QtBind.createCheckBox(gui, 'cbx_route_thief_clicked', '⚔ Thief', 65, 54)
-chkRouteHunter = QtBind.createCheckBox(gui, 'cbx_route_hunter_clicked', '🏹 Hunter', 135, 54)
-chkRouteTrader = QtBind.createCheckBox(gui, 'cbx_route_trader_clicked', '💰 Trader', 220, 54)
+QtBind.createLabel(gui, 'Role:', 10, 104)
+chkRouteThief = QtBind.createCheckBox(gui, 'cbx_route_thief_clicked', 'Thief', 100, 102)
+chkRouteHunter = QtBind.createCheckBox(gui, 'cbx_route_hunter_clicked', 'Hunter', 185, 102)
+chkRouteTrader = QtBind.createCheckBox(gui, 'cbx_route_trader_clicked', 'Trader', 270, 102)
 
-QtBind.createLabel(gui, '📦 Goods item', 12, 80)
-txtBoxName = QtBind.createLineEdit(gui, DEFAULT_BOX_NAME, 95, 78, 150, 20)
-QtBind.createLabel(gui, 'Run at', 255, 80)
-txtBoxLimit = QtBind.createLineEdit(gui, '1', 300, 78, 40, 20)
-QtBind.createLabel(gui, 'Scan (ms)', 350, 80)
-txtScanMs = QtBind.createLineEdit(gui, '30000', 410, 78, 60, 20)
+QtBind.createLabel(gui, 'Goods item', 10, 136)
+txtBoxName = QtBind.createLineEdit(gui, DEFAULT_BOX_NAME, 100, 134, 200, 22)
+QtBind.createLabel(gui, 'Run at', 325, 136)
+txtBoxLimit = QtBind.createLineEdit(gui, '1', 440, 134, 48, 22)
+QtBind.createLabel(gui, 'Scan (ms)', 525, 136)
+txtScanMs = QtBind.createLineEdit(gui, '30000', 670, 134, 64, 22)
 
-QtBind.createLabel(gui, '🚚 Job suit', 12, 104)
-txtSuitFilter = QtBind.createLineEdit(gui, 'Trader', 95, 102, 150, 20)
-QtBind.createLabel(gui, 'Min boxes', 255, 104)
-txtFinalBoxMin = QtBind.createLineEdit(gui, '20', 325, 102, 40, 20)
-QtBind.createLabel(gui, 'Route TPs', 375, 104)
-txtFinalTeleports = QtBind.createLineEdit(gui, '3', 440, 102, 35, 20)
-QtBind.createLabel(gui, 'Action (ms)', 485, 104)
-txtActionMs = QtBind.createLineEdit(gui, '3500', 550, 102, 55, 20)
+QtBind.createLabel(gui, 'Job suit', 10, 164)
+txtSuitFilter = QtBind.createLineEdit(gui, 'Trader', 100, 162, 200, 22)
+QtBind.createLabel(gui, 'Min boxes', 325, 164)
+txtFinalBoxMin = QtBind.createLineEdit(gui, '20', 440, 162, 48, 22)
+QtBind.createLabel(gui, 'Action (ms)', 525, 164)
+txtActionMs = QtBind.createLineEdit(gui, '3500', 670, 162, 64, 22)
+QtBind.createLabel(gui, 'Route TPs', 325, 192)
+txtFinalTeleports = QtBind.createLineEdit(gui, '3', 440, 190, 48, 22)
 
-QtBind.createButton(gui, 'btn_save_clicked', '💾  Save', 12, 130)
-QtBind.createButton(gui, 'btn_scan_clicked', '🔎  Scan', 95, 130)
-QtBind.createButton(gui, 'btn_start_clicked', '🚀  START', 180, 130)
-QtBind.createButton(gui, 'btn_stop_clicked', '🛑  STOP', 275, 130)
-QtBind.createButton(gui, 'btn_run_route_clicked', '📜  Run script', 360, 130)
-QtBind.createButton(gui, 'btn_reverse_now_clicked', '🌀  Reverse now', 470, 130)
+QtBind.createButton(gui, 'btn_scan_clicked', 'Scan', 10, 222)
+QtBind.createButton(gui, 'btn_start_clicked', 'START', 95, 222)
+QtBind.createButton(gui, 'btn_stop_clicked', 'STOP', 180, 222)
+QtBind.createButton(gui, 'btn_run_route_clicked', 'Run script', 265, 222)
+QtBind.createButton(gui, 'btn_reverse_now_clicked', 'Reverse now', 360, 222)
 
-QtBind.createLabel(gui, '━━ Status ' + ('━' * 110), 12, 162)
-lblBox = QtBind.createLabel(gui, '📦 Box: not read' + _PAD, 12, 184)
-lblSuit = QtBind.createLabel(gui, '👕 Suit: not read' + _PAD, 12, 210)
-lblStatus = QtBind.createLabel(gui, '⏺ Status: loading…' + _PAD, 12, 236)
+QtBind.createLineEdit(gui, '', 10, 258, 750, 1)
+lblStatus = QtBind.createLabel(gui, 'Status: loading…', 10, 268, 740)
+lblBox = QtBind.createLabel(gui, 'Box: not read', 10, 293, 740)
+lblSuit = QtBind.createLabel(gui, 'Suit: not read', 10, 318, 740)
 
-_STAT_PAD = ' ' * 40
-lblStatGoodsPerHour = QtBind.createLabel(gui, '📊 Goods/h: 0' + _STAT_PAD, 12, 262)
-lblStatNextTrade = QtBind.createLabel(gui, '⏱ Next: --:--' + _STAT_PAD, 165, 262)
-lblStatRuns = QtBind.createLabel(gui, '🏁 Runs: 0' + _STAT_PAD, 320, 262)
-lblStatAvgRun = QtBind.createLabel(gui, '⌛ Avg: 0m' + _STAT_PAD, 420, 262)
-lblStatBestRun = QtBind.createLabel(gui, '⭐ Best: --' + _STAT_PAD, 520, 262)
+lblStatGoodsPerHour = QtBind.createLabel(gui, 'Goods/h: 0', 10, 350, 180)
+lblStatNextTrade = QtBind.createLabel(gui, 'Next: --:--', 200, 350, 200)
+lblStatRuns = QtBind.createLabel(gui, 'Runs: 0', 410, 350, 100)
+lblStatAvgRun = QtBind.createLabel(gui, 'Avg: 0m', 520, 350, 120)
+lblStatBestRun = QtBind.createLabel(gui, 'Best: --', 645, 350, 120)
 
-lblStatStones = QtBind.createLabel(gui, '💎 Stones: 0' + _STAT_PAD, 12, 284)
-lblStatArena = QtBind.createLabel(gui, '🪙 Arena: 0' + _STAT_PAD, 165, 284)
-lblStatGold = QtBind.createLabel(gui, '💰 Gold: 0' + _STAT_PAD, 320, 284)
-lblStatUptime = QtBind.createLabel(gui, '⏲ Up: 0m' + _STAT_PAD, 520, 284)
-QtBind.createButton(gui, 'btn_reset_stats_clicked', '↻ Reset', 595, 282)
-btnGithub = QtBind.createButton(gui, 'btn_github_clicked', '  ⭐  Silkbot  ⭐  ', 605, 130)
-_try_style_github(btnGithub)
+lblStatStones = QtBind.createLabel(gui, 'Stones: 0', 10, 377, 180)
+lblStatArena = QtBind.createLabel(gui, 'Arena: 0', 200, 377, 200)
+lblStatGold = QtBind.createLabel(gui, 'Gold: 0', 410, 377, 180)
+lblStatUptime = QtBind.createLabel(gui, 'Up: 0m', 600, 377, 80)
+QtBind.createButton(gui, 'btn_reset_stats_clicked', 'Reset', 690, 376)
 
 ROUTE_SCRIPT = '''walk,6430,1099,-32
 walk,6428,1113,0
@@ -637,6 +904,7 @@ route_teleports = 0
 last_box_count = 0
 route_start_wait_ms = 3500
 loaded_char_name = ''
+join_scan = False
 last_town_guard_at = 0
 
 trader_pkt_start_stage = 0
@@ -792,50 +1060,13 @@ def _normalize(value):
     return ' '.join(text.split())
 
 
-STATUS_GLYPHS = (
-    ('lockdown', '🔒'),
-    ('trade', '💱'),
-    ('paused', '⏸'),
-    ('disabled', '⚪'),
-    ('stopped', '⛔'),
-    ('idle', '⏺'),
-    ('monitoring', '🟢'),
-    ('scan', '🔎'),
-    ('route', '🚚'),
-    ('return', '↩'),
-    ('reverse', '↺'),
-    ('finish', '🏁'),
-    ('wait', '⏳'),
-    ('start', '▶'),
-    ('error', '⚠'),
-)
-
-
-def _status_glyph(message):
-    m = str(message).lower()
-    for key, glyph in STATUS_GLYPHS:
-        if key in m:
-            return glyph
-    return '•'
-
-
 def _set_status(message):
-    glyph = _status_glyph(message)
-    QtBind.setText(gui, lblStatus, '%s Status: %s%s' % (glyph, str(message), _PAD))
+    QtBind.setText(gui, lblStatus, 'Status: %s' % message)
 
 
 def _set_suit(text):
     t = str(text)
-    low = t.lower()
-    if 'worn' in low or 'equipping' in low:
-        glyph = '👕'
-    elif 'not found' in low or 'no empty' in low or 'not worn' in low:
-        glyph = '⚪'
-    elif 'unequipping' in low:
-        glyph = '↩'
-    else:
-        glyph = '·'
-    QtBind.setText(gui, lblSuit, '%s %s%s' % (glyph, t, _PAD))
+    QtBind.setText(gui, lblSuit, t)
 
 
 _log_file_warned = False
@@ -1103,15 +1334,6 @@ def _safe_int(value, default_value, minimum_value):
         return default_value
 
 
-def _config_path():
-    try:
-        char = get_character_data()
-        char_name = char.get('name', 'default') if char else 'default'
-    except Exception:
-        char_name = 'default'
-    return os.path.join(get_config_dir(), '%s_%s.json' % (pName, char_name))
-
-
 def _character_name():
     try:
         char = get_character_data()
@@ -1133,12 +1355,12 @@ def _read_gui():
     else:
         config['route_mode'] = 'Thief'
     config['box_name'] = str(QtBind.text(gui, txtBoxName)).strip() or DEFAULT_BOX_NAME
-    config['box_limit'] = _safe_int(QtBind.text(gui, txtBoxLimit), 1, 1)
-    config['scan_ms'] = _safe_int(QtBind.text(gui, txtScanMs), 30000, 1000)
+    config['box_limit'] = _safe_int(QtBind.text(gui, txtBoxLimit), config.get('box_limit', 1), 1)
+    config['scan_ms'] = _safe_int(QtBind.text(gui, txtScanMs), config.get('scan_ms', 30000), 1000)
     config['suit_filter'] = str(QtBind.text(gui, txtSuitFilter)).strip() or 'Trader'
-    config['final_box_min'] = _safe_int(QtBind.text(gui, txtFinalBoxMin), 20, 1)
-    config['final_teleports'] = _safe_int(QtBind.text(gui, txtFinalTeleports), 3, 1)
-    config['action_ms'] = _safe_int(QtBind.text(gui, txtActionMs), 3500, 500)
+    config['final_box_min'] = _safe_int(QtBind.text(gui, txtFinalBoxMin), config.get('final_box_min', 20), 1)
+    config['final_teleports'] = _safe_int(QtBind.text(gui, txtFinalTeleports), config.get('final_teleports', 3), 1)
+    config['action_ms'] = _safe_int(QtBind.text(gui, txtActionMs), config.get('action_ms', 3500), 500)
 
 
 def _write_gui():
@@ -1160,20 +1382,13 @@ def _write_gui():
     QtBind.setText(gui, txtActionMs, str(config.get('action_ms', 3500)))
 
 
-def _load_config():
-    global config
+def _show_settings(data):
     global loaded_char_name
 
     config.clear()
     config.update(DEFAULT_CONFIG)
     loaded_char_name = _character_name()
-    path = _config_path()
-    if os.path.exists(path):
-        try:
-            with open(path, 'r') as f:
-                config.update(json.load(f))
-        except Exception as ex:
-            _error('Could not read config: %s' % ex)
+    config.update(data)
     if _normalize(config.get('box_name')) == 'special box':
         config['box_name'] = DEFAULT_BOX_NAME
     if config.get('scan_ms') in (15000, 30000, 60000):
@@ -1184,14 +1399,9 @@ def _load_config():
     _set_status('monitoring' if config.get('enabled', False) else 'disabled')
 
 
-def _save_config():
+def _read_settings():
     _read_gui()
-    try:
-        with open(_config_path(), 'w') as f:
-            f.write(json.dumps(config, indent=4, sort_keys=True))
-        _log('Config saved.', True)
-    except Exception as ex:
-        _error('Could not save config: %s' % ex)
+    return config
 
 
 def _item_quantity(item):
@@ -2055,10 +2265,6 @@ def _resume_bot_after_reverse():
     _set_state('idle')
 
 
-def btn_save_clicked():
-    _save_config()
-
-
 def _sync_scan(debug=True):
     _read_gui()
     count = _box_count(debug)
@@ -2078,7 +2284,6 @@ def btn_start_clicked():
     _read_gui()
     config['enabled'] = True
     QtBind.setChecked(gui, chkEnabled, True)
-    _save_config()
     _set_status('monitoring')
 
 
@@ -2086,7 +2291,6 @@ def btn_stop_clicked():
     global state, action_at, route_teleports
     config['enabled'] = False
     QtBind.setChecked(gui, chkEnabled, False)
-    _save_config()
     _stop_all()
     _trader_packet_reset()
     state = 'idle'
@@ -2118,17 +2322,14 @@ def btn_reverse_now_clicked():
 
 def cbx_enabled_clicked(checked=None):
     config['enabled'] = QtBind.isChecked(gui, chkEnabled)
-    _save_config()
 
 
 def cbx_start_bot_after_clicked(checked=None):
     config['start_bot_after'] = QtBind.isChecked(gui, chkStartBotAfter)
-    _save_config()
 
 
 def cbx_unequip_after_clicked(checked=None):
     config['unequip_after'] = QtBind.isChecked(gui, chkUnequipAfter)
-    _save_config()
 
 
 def cbx_reverse_after_clicked(checked=None):
@@ -2136,7 +2337,6 @@ def cbx_reverse_after_clicked(checked=None):
     if config['reverse_after']:
         config['reverse_after_death'] = False
         QtBind.setChecked(gui, chkReverseDeath, False)
-    _save_config()
 
 
 def cbx_reverse_death_clicked(checked=None):
@@ -2144,7 +2344,6 @@ def cbx_reverse_death_clicked(checked=None):
     if config['reverse_after_death']:
         config['reverse_after'] = False
         QtBind.setChecked(gui, chkReverseAfter, False)
-    _save_config()
 
 
 def _select_route_mode(mode):
@@ -2152,7 +2351,6 @@ def _select_route_mode(mode):
     QtBind.setChecked(gui, chkRouteHunter, mode == 'Hunter')
     QtBind.setChecked(gui, chkRouteTrader, mode == 'Trader')
     config['route_mode'] = mode
-    _save_config()
 
 
 def cbx_route_thief_clicked(checked=None):
@@ -2180,11 +2378,21 @@ def joined_game():
     global state
     global last_scan_at
     global route_teleports
+    global join_scan
 
-    _load_config()
+    autosave.enter()
     state = 'idle'
     last_scan_at = 0
     route_teleports = 0
+    join_scan = True
+
+
+def _scan_after_join():
+    # the settings of the character are on the page now
+    global last_scan_at
+    global join_scan
+
+    join_scan = False
     if not config.get('enabled', False):
         return
     _set_status('active: %s' % loaded_char_name)
@@ -2246,13 +2454,11 @@ def event_loop():
     global reverse_last_stop_at
     global empty_inventory_scans
     global trade_lockdown_until
-    current_char = _character_name()
-    if current_char != loaded_char_name:
-        gui_enabled_pre = QtBind.isChecked(gui, chkEnabled)
-        _load_config()
-        if QtBind.isChecked(gui, chkEnabled) != gui_enabled_pre:
-            QtBind.setChecked(gui, chkEnabled, gui_enabled_pre)
-            config['enabled'] = gui_enabled_pre
+    autosave.tick()
+    if autosave.file is None:
+        return
+    if join_scan:
+        _scan_after_join()
 
     _read_gui()
     now = _now()
@@ -2436,12 +2642,10 @@ def handle_chat(t, player, msg):
         if cmd == 'ON':
             config['enabled'] = True
             QtBind.setChecked(gui, chkEnabled, True)
-            _save_config()
             log('[%s] Chat: enabled by %s.' % (pName, player))
         elif cmd == 'OFF':
             config['enabled'] = False
             QtBind.setChecked(gui, chkEnabled, False)
-            _save_config()
             log('[%s] Chat: disabled by %s.' % (pName, player))
         elif cmd == 'STATUS':
             now = _now()
@@ -2463,11 +2667,147 @@ def handle_chat(t, player, msg):
         _log('handle_chat error: %s' % ex, True)
 
 
-_load_config()
+_show_settings({})
 _box_count()
 log('[%s] v%s loaded.' % (pName, pVersion))
+
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave('xCaravan', _read_settings, _show_settings,
+                           old=lambda server, name: os.path.join(get_config_dir(), '%s_%s.json' % (pName, name)))
+
 
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 ZFn7DhA4pIzBxOjOnSJ23_fPqW-ejo8T0GwkckNaV5ptGfGhwS7ggcM4ZH-BTEMowqToIBRco5z4R6MKnD_Srw
+# silkbot-seal: k1 lRxWxYHR0PLCMjxVryoyIlQVFEM48ZyO-H783EJV1AtCgCu0nVlDCNdEaLWBDpbjSZshX-rXnib0OFJxAfBAow

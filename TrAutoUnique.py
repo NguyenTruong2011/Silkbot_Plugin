@@ -1,10 +1,13 @@
 # Name: TrAutoUnique
 # Description: Hunts unique monsters through prioritized script or learned coordinate routes.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # Silkbot edition of the phBot plugin 'FAutoUnique V2' (FAutoUniqueV2.py).
-# The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# The plugin's code below is the author's; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the settings save themselves 1 s after the last change, one file per character (no Save button).
+# New among them: the wait after a death and the hunt timeout.
+# 1.2 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrAutoUnique'
@@ -12,6 +15,515 @@ __silkbot_name__ = 'TrAutoUnique'
 import phBot
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'Dashboard': 'Tổng quan',
+    'Unique Manager': 'Quản lý Unique',
+    'Hunt Settings': 'Cài đặt săn',
+    'Logs': 'Nhật ký',
+    'Apply': 'Lọc',
+    'LIVE HUNT STATUS': 'TÌNH TRẠNG SĂN',
+    'Plugin': 'Theo dõi',
+    'Bot state': 'Trạng thái',
+    'Current target': 'Mục tiêu',
+    'Route': 'Đường đi',
+    'Action': 'Đang làm',
+    'Queue': 'Hàng chờ',
+    'Start Monitoring': 'Bật theo dõi',
+    'Stop Monitoring': 'Tắt theo dõi',
+    'Stop Current Hunt': 'Dừng lượt săn này',
+    'HUNT QUEUE': 'HÀNG CHỜ SĂN',
+    'Hunt Next': 'Săn con kế',
+    'Remove Selected': 'Xóa đã chọn',
+    'Clear Queue': 'Xóa hàng chờ',
+    'NEEDS SETUP': 'CHƯA CÀI ĐƯỜNG ĐI',
+    'Configure Uniques': 'Cài đường đi',
+    'Remove Entry': 'Xóa dòng',
+    'Load Selected': 'Mở đã chọn',
+    'Scan Nearby': 'Quét quanh đây',
+    'Custom': 'Tên khác:',
+    'Add Unique': 'Thêm unique',
+    'Queue Selected': 'Cho vào hàng chờ',
+    'Hunt Selected': 'Săn con đã chọn',
+    'Status': 'Tình trạng',
+    'Priority': 'Ưu tiên',
+    'SCRIPT ROUTE': 'ĐI THEO SCRIPT',
+    'Refresh': 'Làm mới',
+    'Assign Script': 'Gán script',
+    'Use Script Route': 'Dùng script này',
+    'Remove Script': 'Bỏ script',
+    'COORDINATE ROUTE': 'ĐI THEO TỌA ĐỘ',
+    'Edit Coordinates': 'Sửa tọa độ',
+    'Use Coord': 'Dùng tọa độ',
+    'Get Coord from Server': 'Lấy tọa độ từ dữ liệu game',
+    'Copy Coordinates to Unique': 'Chép tọa độ sang unique:',
+    'Added {} points to the target unique.': 'Đã thêm {} điểm cho unique được chọn.',
+    'No saved coordinates for the selected unique.': 'Unique này chưa có tọa độ nào.',
+    'Could not copy coordinates. See phBot log.': 'Không chép được tọa độ, xem tab Log.',
+    'Select a different target unique.': 'Hãy chọn một unique khác.',
+    'Import coordinates for all server uniques.': 'Lấy tọa độ của mọi unique.',
+    'Added {} points for {} uniques.': 'Đã thêm {} điểm cho {} unique.',
+    'Import failed. See phBot log for details.': 'Không lấy được, xem tab Log.',
+    'First use Reverse': 'Dùng cuộn Reverse trước',
+    'Save Reverse': 'Lưu Reverse',
+    'Ignore this unique': 'Bỏ qua unique này',
+    'Use manual Auto Hunt list': 'Chỉ tự săn các unique đã chọn',
+    'Include in Auto Hunt': 'Tự săn unique này',
+    'COORDINATE SCAN': 'TÌM THEO TỌA ĐỘ',
+    'Wait at each point': 'Chờ ở mỗi điểm',
+    'Save': 'Lưu',
+    'COORDINATE EDITOR': 'SỬA TỌA ĐỘ',
+    '← Back': '← Quay lại',
+    'SAVED COORDINATE ROUTE': 'CÁC TỌA ĐỘ ĐÃ LƯU',
+    'Capture Current': 'Lấy chỗ đang đứng',
+    'Capture Nearby': 'Lấy chỗ unique gần đây',
+    'MANUAL COORDINATE': 'NHẬP TỌA ĐỘ BẰNG TAY',
+    'Add': 'Thêm',
+    'LOOT BEHAVIOR': 'NHẶT ĐỒ',
+    'Wait after unique death': 'Unique chết thì chờ thêm',
+    'seconds': 'giây',
+    'HUNT TIMEOUT': 'GIỚI HẠN THỜI GIAN SĂN',
+    'Enable hunt timeout': 'Bỏ cuộc sau',
+    'AUTOMATION': 'TỰ ĐỘNG',
+    'Return to town for an unconfigured unique': 'Unique chưa cài đường đi thì về thành',
+    'Automatically learn unique coordinates': 'Tự ghi nhớ tọa độ unique đã gặp',
+    'Kill nearby field uniques after target': 'Săn xong đánh tiếp unique gần đó',
+    'Dismount mounted horse before unique attack': 'Xuống ngựa trước khi đánh unique',
+    'Points within 30m of a saved point are ignored.': 'Điểm cách điểm đã lưu dưới 30 m thì bỏ qua.',
+    'DIAGNOSTICS': 'KIỂM TRA',
+    'Detailed debug logging': 'Ghi log chi tiết',
+    'Refresh Nearby Alive Status': 'Quét lại unique gần đây',
+    'Log Tracked Uniques': 'Ghi các unique đang theo dõi ra Log',
+    'RECENT PLUGIN ACTIVITY': 'HOẠT ĐỘNG GẦN ĐÂY',
+    'Shows the latest 100 important GUI-visible state changes.': '100 việc gần nhất của plugin.',
+    'Clear Activity': 'Xóa nhật ký',
+    'ACTIVE': 'ĐANG BẬT',
+    'DISABLED': 'ĐANG TẮT',
+    'IDLE': 'ĐANG NGHỈ',
+    'None': 'Không có',
+    'Ignored': 'Bỏ qua',
+    'HUNTING': 'ĐANG SĂN',
+    'RETURNING': 'ĐANG VỀ THÀNH',
+    'Coordinates': 'Tọa độ',
+    'Ready': 'Sẵn sàng',
+    'Needs Setup': 'Chưa cài',
+    'Script Route': 'Theo script',
+    'Coordinate Route': 'Theo tọa độ',
+    'No Route': 'Chưa có đường',
+    'No script assigned.': 'Chưa gán script.',
+    'Monitoring is disabled': 'Đang tắt theo dõi',
+    'Waiting for a unique': 'Chờ unique xuất hiện',
+    'Running hunt route': 'Đang đi tới unique',
+    'Searching saved spawn points': 'Đang tìm ở các tọa độ đã lưu',
+    'Waiting for Reverse teleport': 'Chờ cuộn Reverse',
+    'Returning to town': 'Đang về thành',
+    'Queue is empty.': 'Hàng chờ trống.',
+    'No uniques need setup.': 'Không có unique nào cần cài.',
+    'No uniques match this search.': 'Không có unique nào khớp.',
+    'No saved points': 'Chưa lưu điểm nào',
+    '{} saved point': '{} điểm đã lưu',
+    '{} saved points': '{} điểm đã lưu',
+    'Select a unique to configure.': 'Hãy chọn một unique để cài.',
+    'Ready.': 'Sẵn sàng.',
+    'No unique selected': 'Chưa chọn unique',
+    'None selected': 'Chưa chọn unique',
+    'Select Reverse location': 'Chọn nơi Reverse',
+    'First Reverse enabled to {} for {}.': 'Đã bật Reverse tới {} cho {}.',
+    'First Reverse disabled for {}.': 'Đã tắt Reverse cho {}.',
+    'Total:': 'Tổng:',
+    'Ready:': 'Sẵn sàng:',
+    'Coord:': 'Tọa độ:',
+    'Needs Setup:': 'Chưa cài:',
+    'All': 'Tất cả',
+    '10min': '10 phút',
+    '20min': '20 phút',
+    '30min': '30 phút',
+    'Manual': 'Thêm tay',
+    'Learned': 'Tự ghi nhớ',
+    'ON': 'bật',
+    'OFF': 'tắt',
+    '{} [{}]': '{} [{}]',
+    'NO ROUTE': 'chưa có đường',
+    '{}. R{} | {} | {}': '{}. R{} | {} | {}',
+    'Select a unique from the list first.': 'Hãy chọn một unique trong danh sách trước.',
+    'Could not select the unique.': 'Không chọn được unique.',
+    'Select a unique before editing coordinates.': 'Hãy chọn unique trước khi sửa tọa độ.',
+    'Select a unique before saving Reverse settings.': 'Hãy chọn unique trước khi lưu Reverse.',
+    'Choose a Reverse location, then save again.': 'Chọn nơi Reverse rồi bấm lưu lại.',
+    'Select a unique before enabling First Reverse.': 'Hãy chọn unique trước khi bật Reverse.',
+    'Select a unique before changing Ignore.': 'Hãy chọn unique trước khi chỉnh Bỏ qua.',
+    'Script route assigned.': 'Đã gán script.',
+    'Coordinate route selected.': 'Đã chọn đi theo tọa độ.',
+    'Script route selected.': 'Đã chọn đi theo script.',
+    'No script mapping to remove.': 'Unique này chưa gán script.',
+    'Script mapping removed.': 'Đã bỏ script.',
+    'Select a unique first.': 'Hãy chọn một unique trước.',
+    'Selected unique is not nearby.': 'Unique đã chọn không ở gần đây.',
+    'Selected coordinate removed.': 'Đã xóa tọa độ.',
+    'Coordinate saved': 'Đã lưu tọa độ',
+    'Select a unique first': 'Hãy chọn một unique trước',
+    'Add coordinates in the Coordinate Editor first.': 'Hãy thêm tọa độ ở trang Sửa tọa độ trước.',
+    'No new DB coordinates found. Existing points preserved.': 'Không có tọa độ mới, các điểm cũ giữ nguyên.',
+    'Server coordinates added and saved.': 'Đã thêm và lưu tọa độ.',
+    'Invalid coordinate values': 'Tọa độ không đúng',
+    'No DB coordinates found; add points manually.': 'Dữ liệu game không có tọa độ, hãy thêm bằng tay.',
+    'Region and coordinates are required': 'Cần nhập R và tọa độ',
+    'A saved point is already within 30m': 'Đã có một điểm trong vòng 30 m',
+    'Selected {}.': 'Đã chọn {}.',
+    'Selected {}': 'Đã chọn {}',
+    'Editing saved points for {}.': 'Đang sửa tọa độ của {}.',
+    'Start Monitoring before a manual hunt.': 'Hãy Bật theo dõi trước khi săn.',
+    '{} is now {}.': '{}: {}.',
+    'ignored': 'bỏ qua',
+    'enabled': 'không bỏ qua nữa',
+    '{} is ignored.': '{} đang bị bỏ qua.',
+    'Coordinates ({})': 'Tọa độ ({})',
+    'Attack Monitor': 'đang đánh',
+    'unique ignored': 'unique bị bỏ qua',
+    'coordinate hunt stopped': 'đã dừng săn',
+    '{} was included in Auto Hunt.': 'Đã thêm {} vào danh sách tự săn.',
+    '{} was removed from Auto Hunt.': 'Đã bỏ {} khỏi danh sách tự săn.',
+    'Current target: {}': 'Mục tiêu: {}',
+    'Bot state: {}': 'Trạng thái: {}',
+    'Queued: {}': 'Vào hàng chờ: {}',
+    'Detected: {}': 'Thấy: {}',
+    'Killed: {}': 'Đã hạ: {}',
+    'Hunt timeout: {}': 'Hết giờ săn: {}',
+    'Unknown': 'Không rõ',
+    'Coordinate search started: {}': 'Bắt đầu tìm theo tọa độ: {}',
+    'Hunt route started: {}': 'Bắt đầu đi săn: {}',
+    'Manual route started: {}': 'Bắt đầu săn bằng tay: {}',
+    'Using Reverse for {}: {}': 'Dùng Reverse cho {}: {}',
+    'Reverse complete: {} -> {}': 'Đã Reverse xong: {} -> {}',
+    'Reverse error for {}: {}': 'Lỗi Reverse của {}: {}',
+    'Reverse could not be used; {} remains queued.': 'Không dùng được Reverse, {} vẫn trong hàng chờ.',
+    'Reverse timed out; {} remains queued.': 'Reverse quá lâu, {} vẫn trong hàng chờ.',
+    'Hunt completed': 'Săn xong',
+    'Queue is empty': 'Hàng chờ trống',
+    'Monitoring enabled': 'Đã bật theo dõi',
+    'Monitoring disabled': 'Đã tắt theo dõi',
+    'Return failed; waiting for town': 'Chưa về được thành, đang chờ',
+    'Nearby field unique: {}': 'Unique gần đây: {}',
+    'Arrived in town -> Plugin ready.': 'Đã tới thành, sẵn sàng.',
+    'Auto-starting first unique from saved queue...': 'Bắt đầu với unique đầu tiên trong hàng chờ...',
+    'Bot HARD STOPPED in town.': 'Đã dừng bot trong thành.',
+    'Current target: None': 'Mục tiêu: không có',
+    'No alive mapped uniques found. Select one manually.': 'Không có unique nào còn sống đã cài đường đi, hãy tự chọn.',
+    'No tracked alive uniques': 'Không có unique nào đang theo dõi',
+    'Please type a unique name': 'Hãy gõ tên unique',
+    'Plugin DISABLED': 'Đã tắt theo dõi',
+    'Plugin ENABLED': 'Đã bật theo dõi',
+    'Plugin ENABLED - A unique with a script is waiting -> going to town, then hunting.': 'Đã bật theo dõi: có unique đang chờ, về thành rồi đi săn.',
+    'Plugin ENABLED - In town, ready.': 'Đã bật theo dõi: đang ở thành, sẵn sàng.',
+    'Plugin ENABLED - Not in town -> Using return scroll first...': 'Đã bật theo dõi: dùng cuộn về thành trước...',
+    'Plugin ENABLED - Training at the slot. Hunts when a unique with a script appears.': 'Đã bật theo dõi: đang train, có unique đã cài đường đi thì đi săn.',
+    'Plugin disabled! Aborting.': 'Theo dõi đang tắt, bỏ lệnh.',
+    'Plugin is active and waiting for uniques...': 'Đang theo dõi, chờ unique...',
+    'Plugin was ENABLED -> Auto-resuming...': 'Theo dõi đang bật từ trước, chạy tiếp...',
+    'Queue cleared': 'Đã xóa hàng chờ',
+    'Returning to town (Timeout)...': 'Hết giờ săn, đang về thành...',
+    'Returning to town...': 'Đang về thành...',
+    'Script stopped manually. Bot is IDLE.': 'Bạn đã dừng script.',
+    'Select a mapped unique first': 'Hãy chọn một unique đã cài đường đi',
+    'Tracking {} (UID={})': 'Theo dõi {} (UID={})',
+    '[TrAutoUnique] Loaded - Made By Silkbot': '[TrAutoUnique] Đã nạp',
+    '[{}] Town arrival timeout - return failed; queue preserved and waiting for town.': '[{}] Chưa về được thành, hàng chờ giữ nguyên.',
+    '[Attack Fallback] Visible target check error: {}': 'Lỗi khi tìm unique: {}',
+    '[Attack Monitor] Error: {}; retrying': 'Lỗi khi đánh: {}, thử lại',
+    'Manual Auto Hunt list is {}.': 'Chỉ tự săn các unique đã chọn: {}.',
+    'Triggering return to town...': 'Đang về thành...',
+    'auto_start_next_unique: Not in town -> Returning first!': 'Chưa ở thành, về thành trước.',
+    '{} is already visible -> engaging directly.': '{} ở ngay đây, đánh luôn.',
+    '{} learning skipped: {}': '{}: không ghi tọa độ ({})',
+    '{} was not found at any saved point': 'Không thấy {} ở điểm nào đã lưu',
+    '{} will use its assigned script': '{} đi theo script đã gán',
+    '{} will use its coordinate list': '{} đi theo tọa độ',
+    '{}: {} points added, {} saved total.': '{}: thêm {} điểm, tổng {}.',
+    'Assign a script to the selected unique first': 'Hãy gán script cho unique này trước',
+    'Auto-learning error: {}': 'Lỗi khi ghi tọa độ: {}',
+    'Automatic learning is {}': 'Tự ghi nhớ tọa độ: {}',
+    'Automatically learned {} at R{} ({}, {})': 'Đã ghi nhớ {} ở R{} ({}, {})',
+    'Character position is unavailable': 'Chưa biết vị trí nhân vật',
+    'Copied {} -> {}: {} points added, {} saved total.': 'Đã chép {} -> {}: thêm {} điểm, tổng {}.',
+    'Copy error: {}': 'Lỗi khi chép: {}',
+    'Could not add point: {}': 'Không thêm được điểm: {}',
+    'Could not remove point: {}': 'Không xóa được điểm: {}',
+    'Could not save current position: {}': 'Không lưu được chỗ đang đứng: {}',
+    'Could not save nearby unique: {}': 'Không lưu được chỗ của unique: {}',
+    'Could not start route for point {}: {}': 'Không đi được tới điểm {}: {}',
+    'DB import failed: {}': 'Không lấy được tọa độ từ dữ liệu game: {}',
+    'Found {} at ({}, {}); training area set and bot started': 'Thấy {} ở ({}, {}), đã đặt bãi và Start Bot',
+    'Hunt timeout while searching for {}': 'Hết giờ tìm {}',
+    'Immediate spawn check error: {}': 'Lỗi khi tìm unique: {}',
+    'No route for point {}; trying the next point': 'Không có đường tới điểm {}, thử điểm kế',
+    'Pathfinding cooldown; next point starts in {}s': 'Đi điểm kế sau {} giây',
+    'Point {} reached; scanning for {}s': 'Đã tới điểm {}, chờ {} giây',
+    'Removed selected point for {}': 'Đã xóa một điểm của {}',
+    'Route generation failed for point {}: {}': 'Không tìm được đường tới điểm {}: {}',
+    'Search monitor error: {}; retrying': 'Lỗi khi tìm: {}, thử lại',
+    'Select a saved point first': 'Hãy chọn một điểm trước',
+    'Selected unique is not nearby': 'Unique đã chọn không ở gần đây',
+    'Start Monitoring before starting a manual coordinate hunt': 'Hãy Bật theo dõi trước khi săn',
+    'Training position could not be set; select an active Training Area': 'Không đặt được bãi, hãy chọn một bãi huấn luyện',
+    'Visible target check error: {}': 'Lỗi khi tìm unique: {}',
+    'Visible unique position is invalid': 'Vị trí của unique không đúng',
+    'Walking to point {}/{}: R{} ({}, {})': 'Đi tới điểm {}/{}: R{} ({}, {})',
+    'Confirmation timed out for {}; continuing combat.': 'Chưa thấy xuống ngựa ({}), vẫn đánh tiếp.',
+    'Could not continue combat for {}: {}': 'Không đánh tiếp được {}: {}',
+    'Could not inspect summoned pets: {}': 'Không xem được pet: {}',
+    'Horse dismounted; starting combat for {}.': 'Đã xuống ngựa, đánh {}.',
+    'Mounted-horse dismount before unique combat is {}.': 'Xuống ngựa trước khi đánh unique: {}.',
+    'Request failed for {}: {}; continuing combat.': 'Không xuống ngựa được ({}: {}), vẫn đánh tiếp.',
+    'Requested dismount from horse UID={} before attacking {}.': 'Xuống ngựa (UID={}) trước khi đánh {}.',
+    'Could not start combat for {}: {}': 'Không đánh được {}: {}',
+    'Found {} via {} -> stop script, set training pos, start bot': 'Thấy {} ({}), dừng script, đặt bãi, Start Bot',
+    'Training area set to ({},{}) region={} UID={}': 'Đã đặt bãi ở ({},{}) R{} UID={}',
+    'Manual hunt blocked for {}.': '{} đang bị bỏ qua, không săn.',
+    'Queue request blocked for {}.': '{} đang bị bỏ qua, không vào hàng chờ.',
+    '[Manual Hunt] Start Monitoring before starting a manual script hunt': 'Hãy Bật theo dõi trước khi săn',
+    '{} completed; continuing with {} ({}m away).': 'Xong {}, đánh tiếp {} (cách {} m).',
+    'Could not continue with another field unique: {}': 'Không đánh tiếp được unique khác: {}',
+    'Field unique cleanup is {}': 'Đánh tiếp unique gần đó: {}',
+    'Town reached after the earlier return timeout; resuming queue.': 'Đã về tới thành, chạy tiếp hàng chờ.',
+    '{} has no valid Reverse location; hunt remains queued.': '{} chưa có nơi Reverse, vẫn trong hàng chờ.',
+    '{} is already visible; engaging without Reverse.': '{} ở ngay đây, đánh luôn không Reverse.',
+    '{} is enabled but has no location.': '{} bật Reverse nhưng chưa chọn nơi.',
+    '{} is no longer alive; coordinate hunt cancelled.': '{} đã chết, bỏ lượt săn.',
+    '{} no longer has an active coordinate route.': '{} không còn tọa độ nào để đi.',
+    'Active server Media DB3 was not found; using {} fallback locations.': 'Không thấy dữ liệu của server, dùng {} nơi có sẵn.',
+    'Arrived at {}; starting {} coordinate route.': 'Đã tới {}, bắt đầu tìm {}.',
+    'Could not read Media DB3; using fallback locations: {}': 'Không đọc được dữ liệu game, dùng các nơi có sẵn: {}',
+    'Loaded {} locations from Media DB3 [{}].': 'Đã nạp {} nơi Reverse từ {}.',
+    'Pending coordinate hunt cancelled: {}': 'Đã bỏ lượt săn đang chờ: {}',
+    'Using {} before {} coordinate route.': 'Dùng {} trước khi tìm {}.',
+    'Active server Media DB3 was not found': 'không thấy dữ liệu của server',
+    'Join the game before importing coordinates.': 'hãy vào game trước',
+    'Hunt queue empty; monitoring active and bot stopped in town.': 'Hết hàng chờ, đứng ở thành theo dõi tiếp.',
+    'Not recognized: region={} zone={} source={}': 'Không nhận ra khu vực: R{} {} ({})',
+    'Plugin disabled -> standing by in town.': 'Theo dõi đang tắt, đứng ở thành.',
+    'Zone lookup failed: {}': 'Không xem được khu vực: {}',
+    'get_stats lookup failed; using position fallback: {}': 'Không xem được thông tin nhân vật: {}',
+    'Active server Media DB3 was not found; using the fallback list.': 'Không thấy dữ liệu của server, dùng danh sách có sẵn.',
+    'Could not read Media DB3; using the fallback list: {}': 'Không đọc được dữ liệu game, dùng danh sách có sẵn: {}',
+    'Loaded {} field unique names from Media DB3 [{}].': 'Đã nạp {} tên unique từ {}.',
+    'Debug mode {}': 'Ghi log chi tiết: {}',
+    'Scanned: {}': 'Thấy quanh đây: {}',
+    'Going back to the slot ({}) region={} -> training goes on.': 'Quay lại bãi ({}) R{}, train tiếp.',
+    'ACTIVE: {}': 'Đang săn: {}',
+    'Added manual unique: {}': 'Đã thêm unique: {}',
+    'Already targeting {}': 'Đang săn {} rồi',
+    'Auto-starting: {}': 'Đi săn: {}',
+    'Blocked: Bot is force stopped.': 'Bot đã bị dừng, bỏ lệnh.',
+    'Chat Spawn: {} (Executing)': 'Xuất hiện: {}, đi săn',
+    'Event Spawn: {} (Executing)': 'Xuất hiện: {}, đi săn',
+    'Event Spawn: {} (Plugin Disabled - Saved Only)': 'Xuất hiện: {} (đang tắt theo dõi, chỉ ghi lại)',
+    'Found {} at: ({}, {}) region={}': 'Thấy {} ở ({}, {}) R{}',
+    'Init error: {}': 'Lỗi khi khởi động: {}',
+    'Manual Coordinate Hunt: {}': 'Tự săn theo tọa độ: {}',
+    'Manual Start: {} (tracking enabled)': 'Tự săn: {}',
+    'Mapped: {} -> {}': 'Đã gán: {} -> {}',
+    'Packet Spawn: {} (Plugin Disabled - Saved Only)': 'Xuất hiện: {} (đang tắt theo dõi, chỉ ghi lại)',
+    'Packet Spawn: {} -> mapped as [{}] (Executing)': 'Xuất hiện: {} (theo {}), đi săn',
+    'Script not found: {}': 'Không thấy script: {}',
+    'Started: {} (Engage Mode - pos set to unique)': 'Bắt đầu đánh {}',
+    'Started: {} (Script Mode - walking to unique)': 'Bắt đầu đi tới {} theo script',
+    'TIMEOUT: {} missing': 'Hết giờ: không thấy {}',
+    'Timeout: {}': 'Hết giờ: {}',
+    'Waiting loot {}s...': 'Chờ nhặt đồ {} giây...',
+    '[Auto-Saved] {} -> using mapping [{}] added to queue.': '{} (theo {}) vào hàng chờ.',
+    '[Auto-Saved] {} added to queue (Chat).': '{} vào hàng chờ.',
+    '[Auto-Saved] {} added to queue (Event).': '{} vào hàng chờ.',
+    'Auto Return is {}': 'Về thành khi unique chưa cài đường đi: {}',
+    '{} has no script -> Already in town, no action needed.': '{} chưa cài đường đi, đang ở thành sẵn.',
+    '{} has no script -> Outside town! Returning...': '{} chưa cài đường đi, đang về thành...',
+    'Attacking {} immediately!': 'Đánh {} ngay!',
+    'Dropped items: {}': 'Đồ rơi: {}',
+    'No drop seen - still waiting {}s...': 'Không thấy đồ rơi, vẫn chờ {} giây...',
+    'get_drops() error: {}': 'Lỗi khi xem đồ rơi: {}',
+    '{} disappeared after engage -> assuming dead, returning.': '{} biến mất, coi như đã chết, đang về.',
+    '{} has no script -> added to pending.': '{} chưa cài đường đi.',
+    '{} has no script -> added to pending (Chat).': '{} chưa cài đường đi.',
+    '{} has no script -> added to pending (Event).': '{} chưa cài đường đi.',
+    '{} queued (busy with {}).': '{} vào hàng chờ (đang săn {}).',
+    '{} queued (outside town - will run after current).': '{} vào hàng chờ (đang ở ngoài thành).',
+    'Training slot saved ({}) region={}': 'Đã lưu chỗ train ({}) R{}',
+    'instant attack error: {}': 'Lỗi khi đánh: {}',
+    '{} (no script) -> Auto Return is on, going back...': '{} chưa cài đường đi, đang về thành...',
+    '{} (no script) -> ignored, staying at the slot.': '{} chưa cài đường đi, bỏ qua, train tiếp.',
+    '{} appeared at the slot -> slot saved, going to town...': '{} xuất hiện, lưu chỗ train rồi về thành...',
+    'New spawn: {} -> Releasing force stop...': 'Xuất hiện: {}, chạy lại...',
+    'Next unique: {} -> Starting in 1s...': 'Unique kế: {}, 1 giây nữa đi...',
+    '{} has no script -> removed from queue.': '{} chưa cài đường đi, bỏ khỏi hàng chờ.',
+    'Plugin disabled -> town wait cancelled.': 'Theo dõi đang tắt, không chờ về thành nữa.',
+    'In town -> Ready and waiting for uniques...': 'Đang ở thành, chờ unique...',
+    '[{}] In town -> Ready and waiting for uniques...': 'Đang ở thành, chờ unique...',
+    '[{}] Not in town -> Using return scroll...': 'Đang ở ngoài thành, dùng cuộn về thành...',
+    '[{}] Plugin was ENABLED -> Checking location...': 'Theo dõi đang bật từ trước, xem vị trí...',
+    '{} loaded.': 'Đã nạp.',
+    '{} DIED. Stopping Bot immediately.': '{} đã chết, dừng bot.',
+    '{} added to queue (Bot is {}).': '{} vào hàng chờ ({}).',
+    '{} died outside town -> returning to town...': '{} đã chết, đang về thành...',
+    '{} died while script was running -> stopping script.': '{} chết khi đang đi, dừng script.',
+    '{} removed from queue (Died while waiting).': '{} chết khi đang chờ, bỏ khỏi hàng chờ.',
+    '{} error: {}': 'Lỗi {}: {}',
+    'Skipped monster {}: {}': 'Bỏ qua quái {}: {}',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import time
 import os
 import json
@@ -24,7 +536,7 @@ import sqlite3
 
 # ================= INFO =================
 pName = 'FAutoUnique V2'
-pVersion = '1.0'
+pVersion = '1.2'
 DISCORD_URL = ''
 
 COLOR_PRIMARY = '#5b57e0'
@@ -256,13 +768,6 @@ def getPath():
     """Return the plugin config folder inside get_config_dir()."""
     return get_config_dir() + CONFIG_FOLDER + "\\"
 
-def getConfig():
-    """Return the per-character JSON config path."""
-    char = get_character_data()
-    if char and char.get('name') and char.get('server'):
-        return getPath() + char['server'] + "_" + char['name'] + ".json"
-    return None
-
 # ================= DATA & STATE =================
 unique_script_map = {}
 unique_coordinate_map = {}
@@ -438,7 +943,6 @@ def add_manual_unique():
         if name not in discovered_uniques:
             discovered_uniques.add(name)
             refresh_unique_dropdown()
-            save_config()
         selected_unique_name = name
         refresh_selected_unique_details()
         QtBind.setText(gui, txt_unique, "")
@@ -461,7 +965,6 @@ def scan_nearby_uniques():
         if found:
             log(f"Scanned: {', '.join(found)}")
             refresh_unique_dropdown()
-            save_config()
     except Exception as e:
         log(f"scan_nearby_uniques error: {e}")
 
@@ -578,7 +1081,6 @@ def _add_coordinate(unique_name, point, source='Manual'):
     with _state_lock:
         if unique_name in pending_uniques:
             pending_uniques.remove(unique_name)
-    save_config()
     refresh_mapping_list()
     refresh_coordinate_list()
     refresh_pending_list()
@@ -593,45 +1095,44 @@ def get_scripts():
         log(f"get_scripts error: {e}")
         return []
 
-def save_config():
-    """Save settings to the current character's JSON file."""
+def settings_of_page():
+    global coordinate_scan_seconds
     try:
-        cfg = getConfig()
-        if not cfg: return
-        path = getPath()
-        if not os.path.exists(path):
-            os.makedirs(path)
-        data = {
-            'mappings': unique_script_map,
-            'coordinate_mappings': unique_coordinate_map,
-            'route_modes': unique_route_modes,
-            'reverse_settings': unique_reverse_settings,
-            'ignored_uniques': sorted(ignored_uniques),
-            'auto_hunt_uniques': sorted(auto_hunt_uniques),
-            'language': UI_LANGUAGE,
-            'discovered_uniques': sorted(list(discovered_uniques)),
-            'plugin_active': plugin_active,
-            'auto_return_enabled': auto_return_enabled,
-            'auto_learn_coordinates': auto_learn_coordinates,
-            'kill_nearby_field_uniques': kill_nearby_field_uniques,
-            'manual_auto_hunt_enabled': manual_auto_hunt_enabled,
-            'dismount_before_attack': dismount_before_attack,
-            'coordinate_scan_seconds': coordinate_scan_seconds,
-            'saved_slot': saved_slot,
-        }
-        with open(cfg, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-    except Exception as e:
-        log(f"save_config error: {e}")
+        value = float(QtBind.text(gui, tbx_coordinate_scan).strip())
+        if 0 <= value <= 30:
+            coordinate_scan_seconds = value
+    except ValueError:  # empty or half typed: the last good one stays
+        pass
+    return {
+        'mappings': unique_script_map,
+        'coordinate_mappings': unique_coordinate_map,
+        'route_modes': unique_route_modes,
+        'reverse_settings': unique_reverse_settings,
+        'ignored_uniques': sorted(ignored_uniques),
+        'auto_hunt_uniques': sorted(auto_hunt_uniques),
+        'language': UI_LANGUAGE,
+        'discovered_uniques': sorted(list(discovered_uniques)),
+        'plugin_active': plugin_active,
+        'auto_return_enabled': auto_return_enabled,
+        'auto_learn_coordinates': auto_learn_coordinates,
+        'kill_nearby_field_uniques': kill_nearby_field_uniques,
+        'manual_auto_hunt_enabled': manual_auto_hunt_enabled,
+        'dismount_before_attack': dismount_before_attack,
+        'coordinate_scan_seconds': coordinate_scan_seconds,
+        'saved_slot': saved_slot,
+        'loot_wait_enabled': QtBind.isChecked(gui, cbx_loot_wait),
+        'loot_wait_seconds': QtBind.text(gui, tbx_loot_wait).strip(),
+        'hunt_timeout_enabled': QtBind.isChecked(gui, cbx_unique_timeout),
+        'hunt_timeout': QtBind.text(gui, tbx_unique_timeout),
+    }
 
-def load_config():
-    """Load settings from the current character's JSON file."""
+def settings_to_page(data):
+    """Put the settings of the current character on the page."""
     global unique_script_map, unique_coordinate_map, unique_route_modes, unique_reverse_settings, discovered_uniques
     global ignored_uniques, auto_hunt_uniques
     global plugin_active, auto_return_enabled, auto_learn_coordinates, kill_nearby_field_uniques
     global manual_auto_hunt_enabled, dismount_before_attack, saved_slot, UI_LANGUAGE, coordinate_scan_seconds
     try:
-        cfg = getConfig()
         load_reverse_locations()
         load_server_unique_names()
         UI_LANGUAGE = 'en'
@@ -642,66 +1143,65 @@ def load_config():
         dismount_before_attack = True
         kill_nearby_field_uniques = False
         coordinate_scan_seconds = DEFAULT_COORDINATE_SEARCH_SEC
-        if cfg and os.path.exists(cfg):
-            with open(cfg, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            unique_script_map = data.get('mappings', {})
-            unique_route_modes = data.get('route_modes', {})
-            raw_reverse_settings = data.get('reverse_settings', {})
-            if isinstance(raw_reverse_settings, dict):
-                for unique_name, setting in raw_reverse_settings.items():
-                    if not isinstance(setting, dict):
-                        continue
-                    location = str(setting.get('location', '') or '').strip()
-                    unique_reverse_settings[unique_name] = {
-                        'enabled': bool(setting.get('enabled', False)),
-                        'location': location if location in REVERSE_LOCATIONS else '',
-                    }
-            raw_coordinate_map = data.get('coordinate_mappings', {})
-            unique_coordinate_map = {}
-            for unique_name, points in raw_coordinate_map.items():
-                valid_points = []
-                for point in points if isinstance(points, list) else []:
-                    try:
-                        valid_points.append(_normalise_point(point))
-                    except (TypeError, ValueError, AttributeError):
-                        pass
-                if valid_points:
-                    unique_coordinate_map[unique_name] = valid_points
-            saved_uniques = data.get('discovered_uniques', [])
-            discovered_uniques = set(saved_uniques)
-            ignored_uniques = set(str(name).strip() for name in data.get('ignored_uniques', [])
-                                  if str(name).strip())
-            auto_hunt_uniques = set(str(name).strip() for name in data.get('auto_hunt_uniques', [])
-                                    if str(name).strip())
-            auto_return_enabled = data.get('auto_return_enabled', False)
-            auto_learn_coordinates = data.get('auto_learn_coordinates', False)
-            kill_nearby_field_uniques = data.get('kill_nearby_field_uniques', False)
-            manual_auto_hunt_enabled = data.get('manual_auto_hunt_enabled', False)
-            dismount_before_attack = data.get('dismount_before_attack', True)
-            coordinate_scan_seconds = _normalise_coordinate_scan_seconds(
-                data.get('coordinate_scan_seconds', DEFAULT_COORDINATE_SEARCH_SEC))
-            saved_slot = data.get('saved_slot', None)
-            UI_LANGUAGE = data.get('language', 'en')
-            if UI_LANGUAGE not in ('en', 'tr'):
-                UI_LANGUAGE = 'en'
+        unique_script_map = data.get('mappings', {})
+        unique_route_modes = data.get('route_modes', {})
+        raw_reverse_settings = data.get('reverse_settings', {})
+        if isinstance(raw_reverse_settings, dict):
+            for unique_name, setting in raw_reverse_settings.items():
+                if not isinstance(setting, dict):
+                    continue
+                location = str(setting.get('location', '') or '').strip()
+                unique_reverse_settings[unique_name] = {
+                    'enabled': bool(setting.get('enabled', False)),
+                    'location': location if location in REVERSE_LOCATIONS else '',
+                }
+        raw_coordinate_map = data.get('coordinate_mappings', {})
+        unique_coordinate_map = {}
+        for unique_name, points in raw_coordinate_map.items():
+            valid_points = []
+            for point in points if isinstance(points, list) else []:
+                try:
+                    valid_points.append(_normalise_point(point))
+                except (TypeError, ValueError, AttributeError):
+                    pass
+            if valid_points:
+                unique_coordinate_map[unique_name] = valid_points
+        saved_uniques = data.get('discovered_uniques', [])
+        discovered_uniques = set(saved_uniques)
+        ignored_uniques = set(str(name).strip() for name in data.get('ignored_uniques', [])
+                              if str(name).strip())
+        auto_hunt_uniques = set(str(name).strip() for name in data.get('auto_hunt_uniques', [])
+                                if str(name).strip())
+        auto_return_enabled = data.get('auto_return_enabled', False)
+        auto_learn_coordinates = data.get('auto_learn_coordinates', False)
+        kill_nearby_field_uniques = data.get('kill_nearby_field_uniques', False)
+        manual_auto_hunt_enabled = data.get('manual_auto_hunt_enabled', False)
+        dismount_before_attack = data.get('dismount_before_attack', True)
+        coordinate_scan_seconds = _normalise_coordinate_scan_seconds(
+            data.get('coordinate_scan_seconds', DEFAULT_COORDINATE_SEARCH_SEC))
+        saved_slot = data.get('saved_slot', None)
+        UI_LANGUAGE = 'en'
+        try:
+            QtBind.setChecked(gui, chk_auto_return, auto_return_enabled)
+            QtBind.setChecked(gui, chk_auto_learn, auto_learn_coordinates)
+            QtBind.setChecked(gui, chk_kill_nearby, kill_nearby_field_uniques)
+            QtBind.setChecked(gui, chk_manual_hunt_list, manual_auto_hunt_enabled)
+            QtBind.setChecked(gui, chk_dismount_before_attack, dismount_before_attack)
+            QtBind.setText(gui, tbx_coordinate_scan, _format_coordinate_scan_seconds())
+            QtBind.setChecked(gui, cbx_loot_wait, bool(data.get('loot_wait_enabled', True)))
+            QtBind.setText(gui, tbx_loot_wait, str(data.get('loot_wait_seconds', '60')))
+            QtBind.setChecked(gui, cbx_unique_timeout, bool(data.get('hunt_timeout_enabled', True)))
+            QtBind.setText(gui, tbx_unique_timeout, str(data.get('hunt_timeout') or '20min'))
+        except: pass
+        was_active = data.get('plugin_active', False)
+        if was_active:
+            log("Plugin was ENABLED -> Auto-resuming...")
+            plugin_active = True
             try:
                 QtBind.setChecked(gui, chk_auto_return, auto_return_enabled)
-                QtBind.setChecked(gui, chk_auto_learn, auto_learn_coordinates)
-                QtBind.setChecked(gui, chk_kill_nearby, kill_nearby_field_uniques)
-                QtBind.setChecked(gui, chk_manual_hunt_list, manual_auto_hunt_enabled)
-                QtBind.setChecked(gui, chk_dismount_before_attack, dismount_before_attack)
-                QtBind.setText(gui, tbx_coordinate_scan, _format_coordinate_scan_seconds())
             except: pass
-            was_active = data.get('plugin_active', False)
-            if was_active:
-                log("Plugin was ENABLED -> Auto-resuming...")
-                plugin_active = True
-                try:
-                    QtBind.setChecked(gui, chk_auto_return, auto_return_enabled)
-                except: pass
-            else:
-                plugin_active = False
+        else:
+            plugin_active = False
         if database_uniques_loaded:
             # Remove legacy built-in-only names saved by older versions, then
             # populate the browser from this server's actual field uniques.
@@ -718,7 +1218,7 @@ def load_config():
         update_plugin_status()
         apply_language()
     except Exception as e:
-        log(f"load_config error: {e}")
+        log(f"settings_to_page error: {e}")
 
 # ================= GUI HELPERS =================
 def refresh_unique_dropdown():
@@ -784,7 +1284,6 @@ def set_script():
         with _state_lock:
             if unique in pending_uniques:
                 pending_uniques.remove(unique)
-        save_config()
         refresh_mapping_list()
         refresh_pending_list()
         set_manager_status('Script route assigned.', COLOR_SUCCESS)
@@ -806,7 +1305,6 @@ def delete_selected_mapping():
             unique_route_modes.pop(unique, None)
             changed = True
         if changed:
-            save_config()
             refresh_mapping_list()
             refresh_coordinate_list()
     except Exception as e:
@@ -941,7 +1439,6 @@ def remove_coordinate():
                 unique_route_modes[unique_name] = 'script'
             else:
                 unique_route_modes.pop(unique_name, None)
-        save_config()
         refresh_mapping_list()
         refresh_coordinate_list()
         refresh_pending_list()
@@ -953,14 +1450,12 @@ def remove_coordinate():
 def toggle_auto_learn(checked=None):
     global auto_learn_coordinates
     auto_learn_coordinates = bool(checked)
-    save_config()
     log('[Coordinates] Automatic learning is %s' % ('ON' if auto_learn_coordinates else 'OFF'))
 
 
 def toggle_kill_nearby(checked=None):
     global kill_nearby_field_uniques
     kill_nearby_field_uniques = bool(checked)
-    save_config()
     log('[Nearby] Field unique cleanup is %s' %
         ('ON' if kill_nearby_field_uniques else 'OFF'))
 
@@ -969,7 +1464,6 @@ def toggle_manual_hunt_list(checked=None):
     global manual_auto_hunt_enabled
     manual_auto_hunt_enabled = bool(checked)
     _filter_automatic_hunt_queue()
-    save_config()
     update_queue_label()
     state = 'ON' if manual_auto_hunt_enabled else 'OFF'
     log('[AutoHunt] Manual Auto Hunt list is %s.' % state)
@@ -979,7 +1473,6 @@ def toggle_dismount_before_attack(checked=None):
     """Persist whether mounted horses are dismounted before unique combat."""
     global dismount_before_attack
     dismount_before_attack = bool(checked)
-    save_config()
     log('[Dismount] Mounted-horse dismount before unique combat is %s.' %
         ('ON' if dismount_before_attack else 'OFF'))
 
@@ -1001,22 +1494,6 @@ def _format_coordinate_scan_seconds():
     return ('%.2f' % coordinate_scan_seconds).rstrip('0').rstrip('.')
 
 
-def save_coordinate_scan_seconds():
-    global coordinate_scan_seconds
-    raw_value = QtBind.text(gui, tbx_coordinate_scan).strip()
-    try:
-        value = float(raw_value)
-        if not math.isfinite(value) or value < 0 or value > 30:
-            raise ValueError('outside supported range')
-    except (TypeError, ValueError):
-        QtBind.setText(gui, tbx_coordinate_scan, _format_coordinate_scan_seconds())
-        log('[Coordinates] Scan wait must be a value from 0 to 30 seconds.')
-        return
-    coordinate_scan_seconds = value
-    QtBind.setText(gui, tbx_coordinate_scan, _format_coordinate_scan_seconds())
-    save_config()
-    log('[Coordinates] Per-point scan wait set to %ss.' % _format_coordinate_scan_seconds())
-
 def use_coordinate_route():
     unique_name = _selected_unique()
     if not unique_name:
@@ -1026,7 +1503,6 @@ def use_coordinate_route():
         set_manager_status('Add coordinates in the Coordinate Editor first.', COLOR_WARNING)
         return
     unique_route_modes[unique_name] = 'coordinates'
-    save_config()
     refresh_mapping_list()
     refresh_coordinate_list()
     set_manager_status('Coordinate route selected.', COLOR_SUCCESS)
@@ -1039,7 +1515,6 @@ def get_coordinates_from_server():
             raise ValueError('Join the game before importing coordinates.')
         unique_count, point_count = import_database_coordinates()
         if point_count:
-            save_config()
             refresh_mapping_list()
             refresh_unique_dropdown()
             refresh_coordinate_list()
@@ -1157,7 +1632,6 @@ def copy_unique_coordinates():
     try:
         added = _copy_coordinate_points(source, target)
         if added:
-            save_config()
             refresh_mapping_list()
             refresh_coordinate_list()
         log('[Coordinates] Copied %s -> %s: %d points added, %d saved total.' %
@@ -1175,7 +1649,6 @@ def use_script_route():
         log('[Coordinates] Assign a script to the selected unique first')
         return
     unique_route_modes[unique_name] = 'script'
-    save_config()
     refresh_mapping_list()
     set_manager_status('Script route selected.', COLOR_SUCCESS)
     log('[Coordinates] %s will use its assigned script' % unique_name)
@@ -1195,7 +1668,6 @@ def save_unique_reverse_setting():
         'enabled': enabled,
         'location': location,
     }
-    save_config()
     if enabled and not location:
         set_manager_status('Choose a Reverse location, then save again.', COLOR_WARNING)
         log('[Reverse] %s is enabled but has no location.' % unique_name)
@@ -1219,7 +1691,6 @@ def toggle_unique_reverse(checked=None):
     selected_location = QtBind.text(gui, cmb_reverse_location).strip()
     if selected_location in REVERSE_LOCATIONS:
         setting['location'] = selected_location
-    save_config()
 
 
 def toggle_ignore_unique(checked=None):
@@ -1239,7 +1710,6 @@ def toggle_ignore_unique(checked=None):
         _remove_ignored_runtime_entries()
     else:
         ignored_uniques.discard(unique_name)
-    save_config()
     update_queue_label()
     refresh_pending_list()
     refresh_unique_browser()
@@ -1267,7 +1737,6 @@ def toggle_auto_hunt_unique(checked=None):
             with _state_lock:
                 unique_queue[:] = [name for name in unique_queue
                                    if not _is_unique_match(unique_name, name)]
-    save_config()
     update_queue_label()
     state = 'included in' if included else 'removed from'
     set_manager_status('%s was %s Auto Hunt.' % (unique_name, state),
@@ -1326,7 +1795,6 @@ def toggle_auto_return(checked=None):
     global auto_return_enabled
     auto_return_enabled = bool(checked)
     state = "ON" if auto_return_enabled else "OFF"
-    save_config()
     log(f"[AutoReturn] Auto Return is {state}")
 
 # ================= QUEUE & SCRIPT LOGIC =================
@@ -1458,9 +1926,9 @@ def wait_for_loot_async(remaining_sec, total_sec=None):
             drops = phBot.get_drops()
             if drops:
                 names = ', '.join(d.get('name', '?') for d in drops.values())
-                log(f"[Loot] Dusen itemler: {names}")
+                log(f"[Loot] Dropped items: {names}")
             else:
-                log(f"[Loot] get_drops() bos (pick filter disinda olabilir) - yine de {total_sec}s bekleniyor...")
+                log(f"[Loot] No drop seen - still waiting {total_sec}s...")
         except Exception as e:
             log(f"[Loot] get_drops() error: {e}")
 
@@ -1978,14 +2446,14 @@ def _on_unique_spawn(unique_name):
         #  yaninda spawn olunca bot slotu birakip sehre isinlaniyordu = bug)
         if not has_hunt_route(unique_name):
             if auto_return_enabled and bot_state == 'IDLE':
-                log(f"[Spawn] {unique_name} (script yok) -> Auto Return acik, donuluyor...")
+                log(f"[Spawn] {unique_name} (no script) -> Auto Return is on, going back...")
                 do_auto_return(unique_name)
             else:
-                log(f"[Spawn] {unique_name} (script yok) -> yok sayiliyor, slotta kaliniyor.")
+                log(f"[Spawn] {unique_name} (no script) -> ignored, staying at the slot.")
             return
 
         # --- Script'li unique â†’ slotu kaydet, sehre don, sonra script calissin ---
-        log(f"[Spawn] {unique_name} slotta spawn oldu -> slot kaydedilip sehre donuluyor...")
+        log(f"[Spawn] {unique_name} appeared at the slot -> slot saved, going to town...")
         with _state_lock:
             if unique_name not in unique_queue:
                 unique_queue.append(unique_name)
@@ -2258,7 +2726,7 @@ def run_mapped_script(unique_name, event_type, allow_outside_coordinate=False):
                 position_set = set_training_position(target_region, target_x, target_y, 0.0)
                 radius_set = set_training_radius(UNIQUE_TRAINING_RADIUS)
                 if position_set is False:
-                    log("[Engage] Training position ayarlanamadi; aktif Training Area secili mi?")
+                    log("[Engage] Training position could not be set; select an active Training Area")
                 phBot.start_bot()
                 start_attack_loop()
                 log(f"Started: {unique_name} (Engage Mode - pos set to unique)")
@@ -2375,8 +2843,7 @@ def capture_slot():
             'radius': float(area.get('radius', 50.0) or 50.0),
             'path': area.get('path', '') or '',
         }
-        save_config()
-        log(f"[Slot] Grind slotu kaydedildi ({x:.0f},{y:.0f}) region={region}")
+        log(f"[Slot] Training slot saved ({x:.0f},{y:.0f}) region={region}")
     except Exception as e:
         log(f"capture_slot error: {e}")
 
@@ -2396,10 +2863,10 @@ def restore_slot():
         position_set = set_training_position(s['region'], s['x'], s['y'], s.get('z', 0.0))
         radius_set = set_training_radius(s.get('radius', 50.0))
         if position_set is False:
-            log("[Slot] Training position geri yuklenemedi; aktif Training Area secili mi?")
+            log("[Slot] Training position could not be set; select an active Training Area")
             return False
         phBot.start_bot()
-        log(f"[Slot] Slota geri donuluyor ({s['x']:.0f},{s['y']:.0f}) region={s['region']} -> grind devam.")
+        log(f"[Slot] Going back to the slot ({s['x']:.0f},{s['y']:.0f}) region={s['region']} -> training goes on.")
         return True
     except Exception as e:
         log(f"restore_slot error: {e}")
@@ -2433,7 +2900,6 @@ def enable_plugin_monitoring():
     force_stopped = False
     plugin_active = True
     update_plugin_status()
-    save_config()
     log("Plugin ENABLED")
     # Check the actual town state after a short delay.
     threading.Timer(2.0, _check_town_on_enable).start()
@@ -2461,10 +2927,10 @@ def _check_town_on_enable():
         has_ready = any(has_hunt_route(u) and alive_uniques.get(u, {}).get('alive', False)
                         for u in list(unique_queue))
         if has_ready:
-            log("Plugin ENABLED - Bekleyen scriptli unique var -> sehre donup avlaniyor.")
+            log("Plugin ENABLED - A unique with a script is waiting -> going to town, then hunting.")
             _trigger_return_to_town()
         else:
-            log("Plugin ENABLED - Slotta grind. Scriptli unique spawn olunca avlanacak.")
+            log("Plugin ENABLED - Training at the slot. Hunts when a unique with a script appears.")
 
 def disable_plugin_monitoring():
     global plugin_active, current_active_unique, bot_state, town_return_pending
@@ -2485,7 +2951,6 @@ def disable_plugin_monitoring():
     town_return_pending = False
     plugin_active = False
     update_plugin_status()
-    save_config()
     log("Plugin DISABLED")
 
 def update_active_unique_label():
@@ -2945,28 +3410,7 @@ def fixed_width_text(content, width):
     ).format(width, content)
 
 
-def discord_clicked():
-    try:
-        webbrowser.open(DISCORD_URL)
-        QtBind.setText(
-            gui, lbl_plugin_status,
-            fixed_width_text(
-                '<font color="%s"><b>%s</b></font>' % (COLOR_WARNING, tr('opening_discord')),
-                300
-            )
-        )
-    except Exception as error:
-        log('[%s] Discord link error: %s' % (pName, error))
-        QtBind.setText(
-            gui, lbl_plugin_status,
-            fixed_width_text(
-                '<font color="%s"><b>%s</b></font>' % (COLOR_ERROR, tr('discord_error')),
-                300
-            )
-        )
-
-
-OFFSCREEN_X = 3000
+OFFSCREEN_X = -3000
 dashboard_widgets = []
 manager_widgets = []
 coordinate_editor_widgets = []
@@ -3244,7 +3688,6 @@ def apply_language():
         selected_filter = _selected_filter_key()
         for widget, key, style in localized_widgets:
             QtBind.setText(gui, widget, _localized_text(key, style))
-        QtBind.setText(gui, cmb_language, u'T\u00fcrk\u00e7e' if UI_LANGUAGE == 'tr' else 'English')
         refresh_unique_filter_options(selected_filter)
         refresh_reverse_location_options()
         refresh_unique_browser()
@@ -3261,16 +3704,8 @@ def apply_language():
         update_queue_label()
         refresh_runtime_dashboard(True)
         refresh_configuration_health()
-        append_activity('Language changed to %s' % (u'T\u00fcrk\u00e7e' if UI_LANGUAGE == 'tr' else 'English'))
     except Exception as error:
         log('[Language] Could not apply GUI language: %s' % error)
-
-
-def apply_language_clicked():
-    global UI_LANGUAGE
-    UI_LANGUAGE = 'tr' if QtBind.text(gui, cmb_language).strip() == u'T\u00fcrk\u00e7e' else 'en'
-    save_config()
-    apply_language()
 
 
 def _screen_widget(widget, dashboard_position=None, manager_position=None,
@@ -3401,7 +3836,7 @@ def refresh_selected_unique_details():
         QtBind.setText(gui, lbl_detail_route, fixed_width_text(route, 100))
         QtBind.setText(gui, lbl_detail_priority, fixed_width_text(priority, 15))
         QtBind.setText(gui, lbl_assigned_script, fixed_width_text(
-            '<font color="%s">%s</font>' % (COLOR_TEXT, script), 260))
+            '<font color="%s">%s</font>' % (COLOR_TEXT, script), 250))
         reverse_setting = unique_reverse_settings.get(unique_name, {}) if unique_name else {}
         QtBind.setChecked(gui, chk_first_reverse,
                           bool(reverse_setting.get('enabled', False)))
@@ -3430,7 +3865,6 @@ def remove_script_mapping():
         unique_route_modes[unique_name] = 'coordinates'
     else:
         unique_route_modes.pop(unique_name, None)
-    save_config()
     refresh_mapping_list()
     refresh_pending_list()
     set_manager_status('Script mapping removed.', COLOR_SUCCESS)
@@ -3592,25 +4026,15 @@ def show_coordinates():
 
 gui = QtBind.init(__name__, pName)
 
-QtBind.createLabel(
-    gui, u'<font color="%s" size="4"><b>\u2728 FAUTO UNIQUE V2</b></font>' % COLOR_PRIMARY,
-    12, 6)
-QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 210, 12)
-QtBind.createLabel(
-    gui, u'<font color="%s"><b>\u269c Made By Silkbot</b></font>' % COLOR_PRIMARY,
-    565, 11)
-QtBind.createLineEdit(gui, '', 12, 30, 696, 1)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
 
 # Four primary pages and the Coordinate Editor use QtBind.move/OFFSCREEN_X.
-btn_nav_dashboard = _localized(QtBind.createButton(gui, 'show_dashboard', 'Dashboard', 12, 38), 'dashboard')
-btn_nav_manager = _localized(QtBind.createButton(gui, 'show_unique_manager', 'Unique Manager', 110, 38), 'unique_manager')
-btn_nav_settings = _localized(QtBind.createButton(gui, 'show_hunt_settings', 'Hunt Settings', 230, 38), 'hunt_settings')
-btn_nav_logs = _localized(QtBind.createButton(gui, 'show_logs', 'Logs', 340, 38), 'logs')
-lbl_language = _localized(QtBind.createLabel(gui, 'Language:', 430, 43), 'language')
-cmb_language = QtBind.createCombobox(gui, 500, 38, 100, 22)
-QtBind.append(gui, cmb_language, 'English')
-QtBind.append(gui, cmb_language, u'T\u00fcrk\u00e7e')
-btn_language = _localized(QtBind.createButton(gui, 'apply_language_clicked', 'Apply', 605, 38), 'apply_language')
+btn_nav_dashboard = _localized(QtBind.createButton(gui, 'show_dashboard', 'Dashboard', 160, 8), 'dashboard')
+btn_nav_manager = _localized(QtBind.createButton(gui, 'show_unique_manager', 'Unique Manager', 255, 8), 'unique_manager')
+btn_nav_settings = _localized(QtBind.createButton(gui, 'show_hunt_settings', 'Hunt Settings', 375, 8), 'hunt_settings')
+btn_nav_logs = _localized(QtBind.createButton(gui, 'show_logs', 'Logs', 475, 8), 'logs')
 
 # Legacy controls remain off-screen so old refresh helpers retain valid widget objects.
 dropdown_unique = QtBind.createCombobox(gui, OFFSCREEN_X, 0, 1, 1)
@@ -3618,241 +4042,239 @@ mappings_list = QtBind.createList(gui, OFFSCREEN_X, 0, 1, 1)
 
 # Dashboard
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>LIVE HUNT STATUS</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 65), 'live_hunt_status', 'heading'), dashboard_position=(12, 65))
+                                  OFFSCREEN_X, 65), 'live_hunt_status', 'heading'), dashboard_position=(10, 46))
 lbl_plugin_status = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<font color="%s"><b>DISABLED</b></font>' % COLOR_MUTED, 250), OFFSCREEN_X, 86),
-    dashboard_position=(100, 86))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Plugin</b>', OFFSCREEN_X, 86), 'plugin', 'bold'), dashboard_position=(12, 86))
+    dashboard_position=(120, 70))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Plugin</b>', OFFSCREEN_X, 86), 'plugin', 'bold'), dashboard_position=(10, 70))
 lbl_bot_state = _screen_widget(QtBind.createLabel(gui, fixed_width_text('IDLE', 180), OFFSCREEN_X, 107),
-                               dashboard_position=(100, 107))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Bot state</b>', OFFSCREEN_X, 107), 'bot_state', 'bold'), dashboard_position=(12, 107))
+                               dashboard_position=(120, 94))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Bot state</b>', OFFSCREEN_X, 107), 'bot_state', 'bold'), dashboard_position=(10, 94))
 lbl_active_unique = _screen_widget(QtBind.createLabel(gui, fixed_width_text('None', 250), OFFSCREEN_X, 128),
-                                   dashboard_position=(100, 128))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Current target</b>', OFFSCREEN_X, 128), 'current_target', 'bold'), dashboard_position=(12, 128))
+                                   dashboard_position=(120, 118))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Current target</b>', OFFSCREEN_X, 128), 'current_target', 'bold'), dashboard_position=(10, 118))
 lbl_active_route = _screen_widget(QtBind.createLabel(gui, fixed_width_text('None', 180), OFFSCREEN_X, 149),
-                                  dashboard_position=(100, 149))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Route</b>', OFFSCREEN_X, 149), 'route', 'bold'), dashboard_position=(12, 149))
+                                  dashboard_position=(120, 142))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Route</b>', OFFSCREEN_X, 149), 'route', 'bold'), dashboard_position=(10, 142))
 lbl_current_action = _screen_widget(QtBind.createLabel(gui, fixed_width_text('Monitoring is disabled', 250),
-                                                       OFFSCREEN_X, 170), dashboard_position=(100, 170))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Action</b>', OFFSCREEN_X, 170), 'action', 'bold'), dashboard_position=(12, 170))
+                                                       OFFSCREEN_X, 170), dashboard_position=(120, 166))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Action</b>', OFFSCREEN_X, 170), 'action', 'bold'), dashboard_position=(10, 166))
 lbl_queue = _screen_widget(QtBind.createLabel(gui, fixed_width_text('Queue is empty.', 300), OFFSCREEN_X, 191),
-                           dashboard_position=(100, 191))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Queue</b>', OFFSCREEN_X, 191), 'queue', 'bold'), dashboard_position=(12, 191))
+                           dashboard_position=(120, 190))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Queue</b>', OFFSCREEN_X, 191), 'queue', 'bold'), dashboard_position=(10, 190))
 btn_plugin_enable = _screen_widget(_localized(QtBind.createButton(gui, 'enable_plugin_monitoring', 'Start Monitoring',
-                                                       OFFSCREEN_X, 84), 'start_monitoring'), dashboard_position=(445, 84))
+                                                       OFFSCREEN_X, 84), 'start_monitoring'), dashboard_position=(445, 69))
 btn_plugin_disable = _screen_widget(_localized(QtBind.createButton(gui, 'disable_plugin_monitoring', 'Stop Monitoring',
-                                                        OFFSCREEN_X, 84), 'stop_monitoring'), dashboard_position=(565, 84))
+                                                        OFFSCREEN_X, 84), 'stop_monitoring'), dashboard_position=(585, 69))
 btn_stop = _screen_widget(_localized(QtBind.createButton(gui, 'stop_script_btn', 'Stop Current Hunt', OFFSCREEN_X, 112),
-                          'stop_current_hunt'), dashboard_position=(565, 112))
-_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 210, 696, 1), dashboard_position=(12, 210))
+                          'stop_current_hunt'), dashboard_position=(445, 99))
+_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 210, 750, 1), dashboard_position=(10, 218))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>HUNT QUEUE</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 216), 'hunt_queue', 'heading'), dashboard_position=(12, 216))
-queue_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 233, 350, 42), dashboard_position=(12, 233))
+                                  OFFSCREEN_X, 216), 'hunt_queue', 'heading'), dashboard_position=(10, 224))
+queue_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 233, 365, 110), dashboard_position=(10, 248))
 btn_start_next = _screen_widget(_localized(QtBind.createButton(gui, 'auto_start_next_unique', 'Hunt Next', OFFSCREEN_X, 277),
-                                'hunt_next'), dashboard_position=(12, 277))
+                                'hunt_next'), dashboard_position=(10, 364))
 btn_remove_from_queue = _screen_widget(_localized(QtBind.createButton(gui, 'remove_from_queue_btn', 'Remove Selected',
-                                                           OFFSCREEN_X, 277), 'remove_selected'), dashboard_position=(105, 277))
+                                                           OFFSCREEN_X, 277), 'remove_selected'), dashboard_position=(110, 364))
 btn_clear_queue = _screen_widget(_localized(QtBind.createButton(gui, 'clear_queue_btn', 'Clear Queue', OFFSCREEN_X, 277),
-                                 'clear_queue'), dashboard_position=(225, 277))
+                                 'clear_queue'), dashboard_position=(215, 364))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>NEEDS SETUP</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 216), 'needs_setup_heading', 'heading'), dashboard_position=(378, 216))
-pending_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 233, 330, 42), dashboard_position=(378, 233))
+                                  OFFSCREEN_X, 216), 'needs_setup_heading', 'heading'), dashboard_position=(395, 224))
+pending_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 233, 365, 110), dashboard_position=(395, 248))
 btn_pending_assign = _screen_widget(_localized(QtBind.createButton(gui, 'show_unique_manager', 'Configure Uniques',
-                                                        OFFSCREEN_X, 277), 'configure_uniques'), dashboard_position=(378, 277))
+                                                        OFFSCREEN_X, 277), 'configure_uniques'), dashboard_position=(395, 364))
 btn_delete_pending = _screen_widget(_localized(QtBind.createButton(gui, 'delete_pending', 'Remove Entry', OFFSCREEN_X, 277),
-                                    'remove_entry'), dashboard_position=(500, 277))
+                                    'remove_entry'), dashboard_position=(510, 364))
 lbl_config_summary = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<b>Total:</b> 0  |  <b>Ready:</b> 0  |  <b>Script:</b> 0  |  '
     '<b>Coord:</b> 0  |  <b>Needs Setup:</b> 0', 696), OFFSCREEN_X, 299),
-    dashboard_position=(12, 299))
+    dashboard_position=(10, 398))
 
 # Unique Manager: browser owns selection; detail controls own mapping and coordinate actions.
 txt_unique_search = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 65, 145, 22),
-                                   manager_position=(12, 65))
-cmb_unique_filter = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 65, 100, 22),
-                                   manager_position=(162, 65))
+                                   manager_position=(10, 46))
+cmb_unique_filter = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 65, 130, 22),
+                                   manager_position=(160, 46))
 refresh_unique_filter_options('all')
 _screen_widget(_localized(QtBind.createButton(gui, 'apply_unique_filter', 'Apply', OFFSCREEN_X, 64), 'apply'),
-               manager_position=(267, 64))
-unique_browser_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 92, 300, 128),
-                                     manager_position=(12, 92))
+               manager_position=(295, 45))
+unique_browser_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 92, 362, 190),
+                                     manager_position=(10, 74))
 _screen_widget(_localized(QtBind.createButton(gui, 'select_unique_from_browser', 'Load Selected', OFFSCREEN_X, 223), 'load_selected'),
-               manager_position=(12, 223))
+               manager_position=(10, 270))
 btn_scan = _screen_widget(_localized(QtBind.createButton(gui, 'scan_nearby_uniques', 'Scan Nearby', OFFSCREEN_X, 223),
-                          'scan_nearby'), manager_position=(112, 223))
-_screen_widget(_localized(QtBind.createLabel(gui, 'Custom', OFFSCREEN_X, 257), 'custom'), manager_position=(12, 257))
-txt_unique = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 252, 145, 22), manager_position=(62, 252))
+                          'scan_nearby'), manager_position=(130, 270))
+_screen_widget(_localized(QtBind.createLabel(gui, 'Custom', OFFSCREEN_X, 257), 'custom'), manager_position=(10, 304))
+txt_unique = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 252, 180, 22), manager_position=(75, 302))
 btn_add_unique = _screen_widget(_localized(QtBind.createButton(gui, 'add_manual_unique', 'Add Unique', OFFSCREEN_X, 251),
-                                'add_unique'), manager_position=(212, 251))
+                                'add_unique'), manager_position=(265, 301))
 btn_add_queue = _screen_widget(_localized(QtBind.createButton(gui, 'add_to_queue_btn', 'Queue Selected', OFFSCREEN_X, 280),
-                               'queue_selected'), manager_position=(12, 280))
+                               'queue_selected'), manager_position=(10, 334))
 btn_start = _screen_widget(_localized(QtBind.createButton(gui, 'start_script_btn', 'Hunt Selected', OFFSCREEN_X, 280),
-                           'hunt_selected'), manager_position=(120, 280))
-_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 65, 1, 245), manager_position=(325, 65))
+                           'hunt_selected'), manager_position=(140, 334))
+_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 65, 1, 322), manager_position=(382, 46))
 lbl_selected_unique = _screen_widget(QtBind.createLabel(gui, fixed_width_text('<b>None selected</b>', 360),
-                                                        OFFSCREEN_X, 65), manager_position=(345, 65))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Status</b>', OFFSCREEN_X, 88), 'status', 'bold'), manager_position=(345, 88))
+                                                        OFFSCREEN_X, 65), manager_position=(395, 46))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Status</b>', OFFSCREEN_X, 88), 'status', 'bold'), manager_position=(395, 70))
 lbl_detail_status = _screen_widget(QtBind.createLabel(gui, fixed_width_text('Needs Setup', 100), OFFSCREEN_X, 88),
-                                   manager_position=(395, 88))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Route</b>', OFFSCREEN_X, 88), 'route', 'bold'), manager_position=(500, 88))
+                                   manager_position=(470, 70))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Route</b>', OFFSCREEN_X, 88), 'route', 'bold'), manager_position=(580, 70))
 lbl_detail_route = _screen_widget(QtBind.createLabel(gui, fixed_width_text('None', 100), OFFSCREEN_X, 88),
-                                  manager_position=(540, 88))
-_screen_widget(_localized(QtBind.createLabel(gui, '<b>Priority</b>', OFFSCREEN_X, 88), 'priority', 'bold'), manager_position=(640, 88))
+                                  manager_position=(645, 70))
+_screen_widget(_localized(QtBind.createLabel(gui, '<b>Priority</b>', OFFSCREEN_X, 88), 'priority', 'bold'), manager_position=(395, 94))
 lbl_detail_priority = _screen_widget(QtBind.createLabel(gui, fixed_width_text('-', 15), OFFSCREEN_X, 88),
-                                     manager_position=(690, 88))
+                                     manager_position=(470, 94))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>SCRIPT ROUTE</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 110), 'script_route_heading', 'heading'), manager_position=(345, 110))
-lbl_assigned_script = _screen_widget(QtBind.createLabel(gui, fixed_width_text('No script assigned.', 260),
-                                                        OFFSCREEN_X, 110), manager_position=(445, 110))
-dropdown_script = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 128, 220, 22), manager_position=(345, 128))
+                                  OFFSCREEN_X, 110), 'script_route_heading', 'heading'), manager_position=(395, 122))
+lbl_assigned_script = _screen_widget(QtBind.createLabel(gui, fixed_width_text('No script assigned.', 250),
+                                                        OFFSCREEN_X, 110), manager_position=(505, 122))
+dropdown_script = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 128, 270, 22), manager_position=(395, 146))
 btn_refresh = _screen_widget(_localized(QtBind.createButton(gui, 'refresh_scripts', 'Refresh', OFFSCREEN_X, 127),
-                             'refresh'), manager_position=(570, 127))
+                             'refresh'), manager_position=(675, 145))
 btn_set = _screen_widget(_localized(QtBind.createButton(gui, 'set_script', 'Assign Script', OFFSCREEN_X, 153),
-                         'assign_script'), manager_position=(345, 153))
+                         'assign_script'), manager_position=(395, 174))
 btn_use_script = _screen_widget(_localized(QtBind.createButton(gui, 'use_script_route', 'Use Script Route', OFFSCREEN_X, 153),
-                                'use_script_route'), manager_position=(445, 153))
+                                'use_script_route'), manager_position=(490, 174))
 btn_remove_script = _screen_widget(_localized(QtBind.createButton(gui, 'remove_script_mapping', 'Remove Script', OFFSCREEN_X, 153),
-                                   'remove_script'), manager_position=(565, 153))
+                                   'remove_script'), manager_position=(610, 174))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>COORDINATE ROUTE</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 180), 'coordinate_route_heading', 'heading'), manager_position=(345, 180))
+                                  OFFSCREEN_X, 180), 'coordinate_route_heading', 'heading'), manager_position=(395, 206))
 lbl_coordinate_count = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<font color="%s">No saved points</font>' % COLOR_TEXT, 180), OFFSCREEN_X, 200),
-    manager_position=(345, 200))
+    manager_position=(530, 206))
 btn_edit_coordinates = _screen_widget(_localized(QtBind.createButton(gui, 'show_coordinate_editor', 'Edit Coordinates',
-                                                           OFFSCREEN_X, 195), 'edit_coordinates'), manager_position=(530, 195))
+                                                           OFFSCREEN_X, 195), 'edit_coordinates'), manager_position=(395, 230))
 btn_use_coordinates = _screen_widget(_localized(QtBind.createButton(gui, 'use_coordinate_route', 'Use Coord',
-                                                         OFFSCREEN_X, 195), 'use_coord'), manager_position=(640, 195))
+                                                         OFFSCREEN_X, 195), 'use_coord'), manager_position=(515, 230))
 chk_first_reverse = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_unique_reverse', 'First use Reverse',
-                                                         OFFSCREEN_X, 226), 'first_reverse'), manager_position=(345, 226))
+                                                         OFFSCREEN_X, 226), 'first_reverse'), manager_position=(395, 262))
 QtBind.setChecked(gui, chk_first_reverse, False)
 cmb_reverse_location = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 247, 260, 22),
-                                      manager_position=(345, 247))
+                                      manager_position=(395, 286))
 refresh_reverse_location_options()
 btn_save_reverse = _screen_widget(_localized(QtBind.createButton(gui, 'save_unique_reverse_setting', 'Save Reverse',
-                                                       OFFSCREEN_X, 246), 'save_reverse'), manager_position=(610, 246))
+                                                       OFFSCREEN_X, 246), 'save_reverse'), manager_position=(665, 285))
 chk_ignore_unique = _screen_widget(_localized(QtBind.createCheckBox(
     gui, 'toggle_ignore_unique', 'Ignore this unique', OFFSCREEN_X, 276), 'ignore_unique'),
-    manager_position=(345, 276))
+    manager_position=(395, 316))
 QtBind.setChecked(gui, chk_ignore_unique, False)
 chk_auto_hunt_unique = _screen_widget(_localized(QtBind.createCheckBox(
     gui, 'toggle_auto_hunt_unique', 'Include in Auto Hunt', OFFSCREEN_X, 276), 'include_auto_hunt'),
-    manager_position=(490, 276))
+    manager_position=(560, 316))
 QtBind.setChecked(gui, chk_auto_hunt_unique, False)
 lbl_manager_status = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<font color="%s">Select a unique to configure.</font>' % COLOR_MUTED, 360), OFFSCREEN_X, 297),
-    manager_position=(345, 297))
+    manager_position=(395, 344))
 
 # Coordinate Editor: dedicated point-list and capture/manual-editing page.
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>COORDINATE EDITOR</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 65), 'coordinate_editor', 'heading'), editor_position=(12, 65))
+                                  OFFSCREEN_X, 65), 'coordinate_editor', 'heading'), editor_position=(10, 46))
 _screen_widget(_localized(QtBind.createButton(gui, 'back_to_unique_manager', u'\u2190 Back', OFFSCREEN_X, 64),
-               'back'), editor_position=(650, 64))
+               'back'), editor_position=(685, 45))
 lbl_coordinate_editor_unique = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<font color="%s"><b>No unique selected</b></font>' % COLOR_TEXT, 390), OFFSCREEN_X, 87),
-    editor_position=(12, 87))
+    editor_position=(10, 70))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>SAVED COORDINATE ROUTE</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 108), 'saved_coordinate_route', 'heading'), editor_position=(12, 108))
-coordinate_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 124, 696, 82),
-                                 editor_position=(12, 124))
+                                  OFFSCREEN_X, 108), 'saved_coordinate_route', 'heading'), editor_position=(10, 100))
+coordinate_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 124, 750, 168),
+                                 editor_position=(10, 124))
 btn_remove_coordinate = _screen_widget(_localized(QtBind.createButton(gui, 'remove_coordinate', 'Remove Selected',
-                                                            OFFSCREEN_X, 211), 'remove_selected'), editor_position=(12, 211))
+                                                            OFFSCREEN_X, 211), 'remove_selected'), editor_position=(10, 298))
 btn_add_current = _screen_widget(_localized(QtBind.createButton(gui, 'add_my_current_position', 'Capture Current',
-                                                      OFFSCREEN_X, 211), 'capture_current'), editor_position=(150, 211))
+                                                      OFFSCREEN_X, 211), 'capture_current'), editor_position=(110, 298))
 btn_add_nearby = _screen_widget(_localized(QtBind.createButton(gui, 'add_nearby_unique_position', 'Capture Nearby',
-                                                     OFFSCREEN_X, 211), 'capture_nearby'), editor_position=(270, 211))
+                                                     OFFSCREEN_X, 211), 'capture_nearby'), editor_position=(260, 298))
 btn_copy_coordinates = _screen_widget(_localized(QtBind.createButton(
     gui, 'copy_unique_coordinates', 'Copy Coordinates to Unique', OFFSCREEN_X, 64),
-    'copy_coordinates'), editor_position=(420, 64))
+    'copy_coordinates'), editor_position=(420, 45))
 cmb_coordinate_target = _screen_widget(QtBind.createCombobox(
-    gui, OFFSCREEN_X, 90, 288, 22), editor_position=(420, 90))
+    gui, OFFSCREEN_X, 90, 340, 22), editor_position=(420, 73))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>MANUAL COORDINATE</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 236), 'manual_coordinate', 'heading'), editor_position=(12, 236))
-for text_value, x in (('R', 12), ('X', 120), ('Y', 285), ('Z', 450)):
-    _screen_widget(QtBind.createLabel(gui, text_value, OFFSCREEN_X, 258), editor_position=(x, 258))
+                                  OFFSCREEN_X, 236), 'manual_coordinate', 'heading'), editor_position=(10, 330))
+for text_value, x in (('R', 10), ('X', 125), ('Y', 290), ('Z', 455)):
+    _screen_widget(QtBind.createLabel(gui, text_value, OFFSCREEN_X, 258), editor_position=(x, 356))
 txt_coord_region = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 254, 75, 22),
-                                  editor_position=(30, 254))
+                                  editor_position=(28, 354))
 txt_coord_x = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 254, 130, 22),
-                             editor_position=(138, 254))
+                             editor_position=(143, 354))
 txt_coord_y = _screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 254, 130, 22),
-                             editor_position=(303, 254))
+                             editor_position=(308, 354))
 txt_coord_z = _screen_widget(QtBind.createLineEdit(gui, '0', OFFSCREEN_X, 254, 100, 22),
-                             editor_position=(468, 254))
+                             editor_position=(473, 354))
 btn_add_coordinate = _screen_widget(_localized(QtBind.createButton(gui, 'add_coordinate_fields', 'Add', OFFSCREEN_X, 253),
-                                    'add'), editor_position=(580, 253))
+                                    'add'), editor_position=(585, 353))
 lbl_coordinate_editor_status = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
     '<font color="%s">Ready.</font>' % COLOR_MUTED, 696), OFFSCREEN_X, 283),
-    editor_position=(12, 283))
+    editor_position=(10, 386))
 
 # Hunt Settings
 btn_get_server_coordinates = _screen_widget(_localized(QtBind.createButton(
     gui, 'get_coordinates_from_server', 'Get Coord from Server', OFFSCREEN_X, 65),
-    'get_server_coordinates'), settings_position=(355, 65))
+    'get_server_coordinates'), settings_position=(395, 46))
 lbl_server_coordinate_status = _screen_widget(QtBind.createLabel(gui, fixed_width_text(
-    tr('db_import_ready'), 350), OFFSCREEN_X, 92), settings_position=(355, 92))
+    tr('db_import_ready'), 350), OFFSCREEN_X, 92), settings_position=(395, 74))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>COORDINATE SCAN</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 119), 'coordinate_scan', 'heading'), settings_position=(355, 119))
+                                  OFFSCREEN_X, 119), 'coordinate_scan', 'heading'), settings_position=(395, 108))
 _screen_widget(_localized(QtBind.createLabel(gui, 'Wait at each point', OFFSCREEN_X, 141),
-                          'wait_at_each_point'), settings_position=(355, 141))
+                          'wait_at_each_point'), settings_position=(395, 133))
 tbx_coordinate_scan = _screen_widget(QtBind.createLineEdit(
-    gui, _format_coordinate_scan_seconds(), OFFSCREEN_X, 136, 55, 22), settings_position=(480, 136))
+    gui, _format_coordinate_scan_seconds(), OFFSCREEN_X, 136, 48, 22), settings_position=(520, 131))
 _screen_widget(_localized(QtBind.createLabel(gui, 'seconds', OFFSCREEN_X, 141), 'seconds'),
-               settings_position=(540, 141))
-_screen_widget(_localized(QtBind.createButton(gui, 'save_coordinate_scan_seconds', 'Save', OFFSCREEN_X, 135),
-                          'save'), settings_position=(605, 135))
+               settings_position=(575, 133))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>LOOT BEHAVIOR</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 65), 'loot_behavior', 'heading'), settings_position=(12, 65))
+                                  OFFSCREEN_X, 65), 'loot_behavior', 'heading'), settings_position=(10, 46))
 cbx_loot_wait = _screen_widget(_localized(QtBind.createCheckBox(gui, 'do_nothing', 'Wait after unique death', OFFSCREEN_X, 86),
-                               'wait_after_death'), settings_position=(12, 86))
+                               'wait_after_death'), settings_position=(10, 71))
 QtBind.setChecked(gui, cbx_loot_wait, True)
-tbx_loot_wait = _screen_widget(QtBind.createLineEdit(gui, '60', OFFSCREEN_X, 82, 55, 22), settings_position=(190, 82))
-_screen_widget(_localized(QtBind.createLabel(gui, 'seconds', OFFSCREEN_X, 87), 'seconds'), settings_position=(250, 87))
-_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 110, 696, 1), settings_position=(12, 110))
+tbx_loot_wait = _screen_widget(QtBind.createLineEdit(gui, '60', OFFSCREEN_X, 82, 48, 22), settings_position=(215, 70))
+_screen_widget(_localized(QtBind.createLabel(gui, 'seconds', OFFSCREEN_X, 87), 'seconds'), settings_position=(270, 72))
+_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 110, 750, 1), settings_position=(10, 101))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>HUNT TIMEOUT</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 119), 'hunt_timeout', 'heading'), settings_position=(12, 119))
+                                  OFFSCREEN_X, 119), 'hunt_timeout', 'heading'), settings_position=(10, 108))
 cbx_unique_timeout = _screen_widget(_localized(QtBind.createCheckBox(gui, 'do_nothing', 'Enable hunt timeout', OFFSCREEN_X, 140),
-                                    'enable_hunt_timeout'), settings_position=(12, 140))
+                                    'enable_hunt_timeout'), settings_position=(10, 132))
 QtBind.setChecked(gui, cbx_unique_timeout, True)
-tbx_unique_timeout = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 136, 90, 22), settings_position=(190, 136))
+tbx_unique_timeout = _screen_widget(QtBind.createCombobox(gui, OFFSCREEN_X, 136, 90, 22), settings_position=(215, 131))
 for timeout_value in ('10min', '20min', '30min'): QtBind.append(gui, tbx_unique_timeout, timeout_value)
-_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 164, 696, 1), settings_position=(12, 164))
+_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 164, 750, 1), settings_position=(10, 164))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>AUTOMATION</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 173), 'automation', 'heading'), settings_position=(12, 173))
+                                  OFFSCREEN_X, 173), 'automation', 'heading'), settings_position=(10, 172))
 chk_auto_return = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_auto_return',
-    'Return to town for an unconfigured unique', OFFSCREEN_X, 194), 'auto_return'), settings_position=(12, 194))
+    'Return to town for an unconfigured unique', OFFSCREEN_X, 194), 'auto_return'), settings_position=(10, 196))
 QtBind.setChecked(gui, chk_auto_return, False)
 chk_manual_hunt_list = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_manual_hunt_list',
-    'Use manual Auto Hunt list', OFFSCREEN_X, 194), 'manual_hunt_list'), settings_position=(355, 194))
+    'Use manual Auto Hunt list', OFFSCREEN_X, 194), 'manual_hunt_list'), settings_position=(395, 196))
 QtBind.setChecked(gui, chk_manual_hunt_list, False)
 chk_auto_learn = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_auto_learn',
-    'Automatically learn unique coordinates', OFFSCREEN_X, 218), 'auto_learn'), settings_position=(12, 218))
+    'Automatically learn unique coordinates', OFFSCREEN_X, 218), 'auto_learn'), settings_position=(10, 222))
 QtBind.setChecked(gui, chk_auto_learn, False)
 chk_kill_nearby = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_kill_nearby',
-    'Kill nearby field uniques after target', OFFSCREEN_X, 218), 'kill_nearby'), settings_position=(355, 218))
+    'Kill nearby field uniques after target', OFFSCREEN_X, 218), 'kill_nearby'), settings_position=(395, 222))
 QtBind.setChecked(gui, chk_kill_nearby, False)
 chk_dismount_before_attack = _screen_widget(_localized(QtBind.createCheckBox(
     gui, 'toggle_dismount_before_attack', 'Dismount mounted horse before unique attack', OFFSCREEN_X, 240),
-    'dismount_before_attack'), settings_position=(355, 240))
+    'dismount_before_attack'), settings_position=(395, 248))
 QtBind.setChecked(gui, chk_dismount_before_attack, True)
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s">Points within 30m of a saved point are ignored.</font>' % COLOR_MUTED,
-                                  OFFSCREEN_X, 240), 'duplicate_help', 'muted'), settings_position=(32, 240))
-_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 258, 320, 1), settings_position=(12, 258))
+                                  OFFSCREEN_X, 240), 'duplicate_help', 'muted'), settings_position=(27, 246))
+_screen_widget(QtBind.createLineEdit(gui, '', OFFSCREEN_X, 258, 750, 1), settings_position=(10, 276))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>DIAGNOSTICS</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 267), 'diagnostics', 'heading'), settings_position=(12, 267))
+                                  OFFSCREEN_X, 267), 'diagnostics', 'heading'), settings_position=(10, 284))
 chk_debug = _screen_widget(_localized(QtBind.createCheckBox(gui, 'toggle_debug', 'Detailed debug logging', OFFSCREEN_X, 290),
-                           'debug_logging'), settings_position=(12, 290))
+                           'debug_logging'), settings_position=(10, 308))
 btn_force_scan = _screen_widget(_localized(QtBind.createButton(gui, 'force_scan_alive_uniques', 'Refresh Nearby Alive Status',
-                                                    OFFSCREEN_X, 286), 'refresh_alive'), settings_position=(210, 286))
+                                                    OFFSCREEN_X, 286), 'refresh_alive'), settings_position=(10, 338))
 btn_check_alive = _screen_widget(_localized(QtBind.createButton(gui, 'check_alive_uniques', 'Log Tracked Uniques', OFFSCREEN_X, 286),
-                                 'log_tracked'), settings_position=(375, 286))
+                                 'log_tracked'), settings_position=(210, 338))
 
 # Logs
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s"><b>RECENT PLUGIN ACTIVITY</b></font>' % COLOR_PRIMARY,
-                                  OFFSCREEN_X, 65), 'recent_activity', 'heading'), logs_position=(12, 65))
+                                  OFFSCREEN_X, 65), 'recent_activity', 'heading'), logs_position=(10, 46))
 _screen_widget(_localized(QtBind.createLabel(gui, '<font color="%s">Shows the latest 100 important GUI-visible state changes.</font>' % COLOR_MUTED,
-                                  OFFSCREEN_X, 84), 'activity_help', 'muted'), logs_position=(12, 84))
-activity_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 102, 696, 176), logs_position=(12, 102))
+                                  OFFSCREEN_X, 84), 'activity_help', 'muted'), logs_position=(10, 70))
+activity_list = _screen_widget(QtBind.createList(gui, OFFSCREEN_X, 102, 750, 280), logs_position=(10, 94))
 _screen_widget(_localized(QtBind.createButton(gui, 'clear_activity_log', 'Clear Activity', OFFSCREEN_X, 282),
-               'clear_activity'), logs_position=(12, 282))
+               'clear_activity'), logs_position=(10, 382))
 
 show_dashboard()
 
@@ -3864,43 +4286,27 @@ try:
     discovered_uniques.update(COMMON_UNIQUES)
     refresh_unique_dropdown()
     refresh_scripts()
-    _char = get_character_data()
-    if _char and _char.get('name') and _char.get('server'):
-        load_config()
-        log(f"{pName} v{pVersion} loaded (config loaded for {_char['name']}).")
-    else:
-        log(f"{pName} v{pVersion} loaded.")
+    log(f"{pName} v{pVersion} loaded.")
 except Exception as e:
     log(f"Init error: {e}")
 
+join_check = False
+
 def joined_game():
     """Called automatically after the character enters the game."""
-    try:
-        learned_unique_ids.clear()
-        # joined_game aninda character data henuz hazir olmayabilir. Config dosya
-        # adi server+character'a bagli oldugu icin yuklemeyi kisa sure ertele.
-        log(f"[{pName}] Character joined - config load scheduled...")
-        threading.Timer(2.0, _load_config_after_join).start()
-    except Exception as e:
-        log(f"joined_game error: {e}")
+    global join_check
+    learned_unique_ids.clear()
+    autosave.enter()
+    join_check = True
 
-def _load_config_after_join(attempt=0):
-    """Character data hazir oldugunda config'i yukler; en fazla 10 saniye dener."""
-    try:
-        char = get_character_data()
-        if not char or not char.get('name') or not char.get('server'):
-            if attempt < 8:
-                threading.Timer(1.0, _load_config_after_join, [attempt + 1]).start()
-            else:
-                log(f"[{pName}] Config yuklenemedi: character data hazir degil.")
-            return
-        load_config()
-        refresh_scripts()
-        if plugin_active:
-            log(f"[{pName}] Plugin was ENABLED -> Checking location...")
-            _check_location_on_join()
-    except Exception as e:
-        log(f"_load_config_after_join error: {e}")
+def _after_join():
+    """The settings of the character are on the page now."""
+    global join_check
+    join_check = False
+    refresh_scripts()
+    if plugin_active:
+        log(f"[{pName}] Plugin was ENABLED -> Checking location...")
+        _check_location_on_join()
 
 def _check_location_on_join():
     """Return first when the character joins outside town."""
@@ -3953,6 +4359,10 @@ def _update_town_state_after_teleport():
 
 def event_loop():
     """Learn one spawn point per visible unique instance when enabled."""
+    autosave.tick()
+    if join_check and autosave.file is not None:
+        _after_join()
+
     # Keep GUI-only runtime labels synchronized without changing hunt state.
     refresh_runtime_dashboard()
 
@@ -4217,7 +4627,142 @@ def handle_chat(t, player, msg):
 
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 
+# ---- Silkbot autosave v2: begin (the same block in every plugin that saves by itself; source: scripts/plugin-autosave.py) ----
+# S69 (2026-12-26, user): a plugin saves its settings by itself 1 s after the last change, only when something is
+# different, into its own folder in User\PyPlugins: <server>_<character>.json, or settings.json when every character
+# shares them. A file that another Silkbot has changed is read again.
+import json as _as_json
+import os as _as_os
+import re as _as_re
+import time as _as_time
+
+
+class SilkbotAutosave:
+    """read() -> dict of what the page shows; show(dict) puts it on the page, {} = the plugin's defaults;
+    old = settings of an older version, used while there is no file: a path, or old(server, name) -> path or dict;
+    shared = one file for every character; still() is called while the page has not changed for 1 s.
+    The plugin calls tick() in event_loop and, when its settings belong to a character, enter() in joined_game."""
+
+    DELAY = 1.0
+
+    def __init__(self, folder, read, show, old=None, still=None, shared=False):
+        self.folder = _as_os.path.join(get_config_dir(), folder)
+        self.read, self.show, self.old, self.still, self.shared = read, show, old, still, shared
+        self.file = None  # the settings file; None = the settings are not on the page yet, nothing is saved
+        self.load_at = _as_time.time() + 1.0
+        self.saved = None  # the settings as they are in the file
+        self.text = self.seen = ''
+        self.stamp = None
+        self.changed_at = 0.0
+        self.busy = False
+        self.error = ''
+
+    def enter(self):
+        """A character enters the game: the last change still goes to the character before, then the page is loaded."""
+        try:
+            if self.file is not None:
+                self._write(self._page())
+        except Exception as ex:
+            self._report(ex)
+        self.file = None
+        self.load_at = _as_time.time() + 4.0
+
+    def tick(self):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._look(_as_time.time())
+        except Exception as ex:  # never stops the plugin's own work
+            self._report(ex)
+        finally:
+            self.busy = False
+
+    def _page(self):
+        return _as_json.dumps(self.read(), sort_keys=True)
+
+    def _look(self, now):
+        if self.file is None:
+            if now >= self.load_at:
+                self.load_at = now + 1.0
+                self._load(now)
+            return
+        page = self._page()
+        if page != self.seen:
+            self.seen, self.changed_at = page, now
+        elif now - self.changed_at >= self.DELAY:
+            if page == self.text and self._stamp(self.file) != self.stamp:
+                self._load(now)
+            else:
+                self._write(page)
+            if self.still:
+                self.still()
+
+    def _load(self, now):
+        server = name = ''
+        file = self.file or _as_os.path.join(self.folder, 'settings.json')
+        if not self.shared and self.file is None:
+            char = get_character_data()
+            if not char or not char.get('name'):
+                return
+            server, name = char.get('server', ''), char['name']
+            file = _as_re.sub(r'[<>:"/\\|?*]', '_', '%s_%s' % (server, name)) + '.json'
+            file = _as_os.path.join(self.folder, file)
+        stamp = self._stamp(file)
+        data = self._read_file(file)
+        if data is None and self.file is not None:  # read again: a file that is gone or broken changes nothing
+            self.stamp = stamp
+            return
+        if data is None and self.old:
+            old = self.old(server, name) if callable(self.old) else self.old
+            data = old if isinstance(old, dict) else self._read_file(old) if old else None
+        self.saved = data
+        self.show(data or {})
+        self.text = self.seen = self._page()
+        self.saved = _as_json.loads(self.text)
+        self.changed_at, self.stamp, self.file = now, stamp, file
+
+    def _stamp(self, file):
+        try:
+            return _as_os.stat(file).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_file(self, file):
+        if not _as_os.path.exists(file):
+            return None
+        with open(file, 'r', encoding='utf-8') as f:  # in use at this moment: tried again at the next look
+            try:
+                data = _as_json.load(f)
+            except ValueError as ex:
+                self._report(ex)
+                return None
+        return data if isinstance(data, dict) else None
+
+    def _write(self, page):
+        if page == self.text:
+            return
+        data = _as_json.loads(page)
+        changed_at, self.changed_at = self.changed_at, _as_time.time() + 4.0  # writing fails: again 5 s later
+        _as_os.makedirs(self.folder, exist_ok=True)
+        part = '%s.%d.tmp' % (self.file, _as_os.getpid())
+        with open(part, 'w', encoding='utf-8') as f:
+            _as_json.dump(data, f, indent=4, sort_keys=True)
+        _as_os.replace(part, self.file)
+        self.text, self.saved, self.stamp, self.changed_at = page, data, self._stamp(self.file), changed_at
+
+    def _report(self, ex):
+        text = '%s: %s' % (type(ex).__name__, ex)
+        if text != self.error:
+            self.error = text
+            log('Plugin: [%s] settings: %s' % (__silkbot_name__, text))
+# ---- Silkbot autosave v2: end ----
+
+
+autosave = SilkbotAutosave(CONFIG_FOLDER, settings_of_page, settings_to_page)
+
+
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 hZBOTIVz2g_h14GNpOEQWzxdnd6Tr7DpsuNgc_gFqL9-CarL1s2Dvk-r5GMNHF3th0_Ls0t7Jrp98uasQhlkvA
+# silkbot-seal: k1 PMeASfZ867wI0yp_E583Mu4KaVt3Pd05ESFZf83OEaNc3zoU4wxk8lSgk6-_M2IDkEnjtL60JgSiX7T1HQqpkA

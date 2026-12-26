@@ -1,16 +1,279 @@
 # Name: TrWheelManager
 # Description: Combines Fate, Fortune, and Pen equipment rolling into one safely coordinated phBot plugin.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.1
 #
 # Silkbot edition of the phBot plugin 'FWheelManager' (FWheelManager.py).
 # The plugin's code below is the author's, unchanged; Silkbot's phBot compatibility layer runs it.
+# 1.1 (S69, 2026-12-26): the page in Vietnamese and laid out for Silkbot (nothing overlaps or is cut any more).
 # Functions of phBot that Silkbot does not have yet are listed in the log when the plugin uses them.
 
 __silkbot_name__ = 'TrWheelManager'
 
 from phBot import *
 import QtBind
+
+
+# ---- Silkbot page v1: begin (the same block in every plugin that has it; source: scripts/plugin-page.py) ----
+# S69 (2026-12-26, user): the plugin's code keeps working with its own English words (it compares them, saves them);
+# only what the player sees is Vietnamese. {} in a text stands for a changing part. Pictures that Silkbot draws as an
+# empty box and the author's own title colours are left out (green / orange / red states stay), and a widget "parked" far
+# to the right goes to the left instead (no scroll bar).
+import html as _pg_html
+import re as _pg_re
+
+
+class SilkbotPage:
+    OFF = -3000
+    PICTURES = _pg_re.compile('[\U00010000-\U0010ffff\u21a9\u21ba\u21bb\u2300-\u23ff\u2500-\u2712\u2715-\u27bf\u2b00-\u2bff\ufe0f]+')
+    COLOURS = _pg_re.compile(r'\s*color="#(5b57e0|2b3038|9aa0ac|6b7280|6f7782|6976c9)"', _pg_re.I)
+    PREFIX = _pg_re.compile(r'(\[\d\d:\d\d:\d\d\]\s+|\d\d:\d\d:\d\d\s+|\[\w+\]\s+|Plugin: )(\S.*)', _pg_re.S)
+
+    def __init__(self, qt, texts):
+        self._qt, self._texts, self._shapes = qt, {}, []
+        self._seen, self._was, self._at, self._under = {}, {}, {}, None
+        for key, value in texts.items():
+            if '{}' in key:
+                shape = '(.*?)'.join(_pg_re.escape(part) for part in key.split('{}'))
+                self._shapes.append((len(key), _pg_re.compile(shape, _pg_re.S), value.split('{}')))
+            else:
+                self._texts[key] = value
+        self._shapes.sort(key=lambda shape: -shape[0])
+
+    def __getattr__(self, name):
+        return getattr(self._qt, name)
+
+    # texts
+    def vi(self, text):
+        text = str(text)
+        if text not in self._seen:
+            if len(self._seen) > 2000:
+                self._seen.clear()
+            if _pg_re.match(r'\s*<(table|font|b)\b', text):
+                parts = _pg_re.split(r'(<[^>]+>)', text)
+                for i in range(0, len(parts), 2):
+                    if parts[i].strip():
+                        core = _pg_html.escape(self._line(_pg_html.unescape(parts[i])), quote=False)
+                        parts[i] = (' ' if parts[i][0] == ' ' else '') + core + (' ' if parts[i][-1] == ' ' else '')
+                self._seen[text] = self.COLOURS.sub('', ''.join(parts))
+            else:
+                self._seen[text] = self._line(text)
+        return self._seen[text]
+
+    def _line(self, text, depth=0):
+        plain = self.PICTURES.sub('', text)
+        core = ' '.join(plain.split())
+        if core in self._texts:
+            return self._texts[core]
+        if depth < 4 and any(c.isalpha() for c in core):
+            for _, shape, value in self._shapes:
+                found = shape.fullmatch(core)
+                if found:
+                    line = value[0]
+                    for part, after in zip(found.groups(), value[1:]):
+                        line += self._line(part, depth + 1) + after
+                    return line
+            found = self.PREFIX.fullmatch(plain.strip())
+            if found:
+                return found.group(1) + self._line(found.group(2), depth + 1)
+        return plain.strip() or text.strip()
+
+    def logger(self, log):
+        return lambda text: log(self.vi(text))
+
+    def _shown(self, widget, text):
+        shown = self.vi(text)
+        was = self._was.setdefault(widget, {})
+        if widget.kind not in ('list', 'combo') or len(was) > 5000:
+            was.clear()
+        was[shown] = str(text)
+        return shown
+
+    def _word(self, widget, shown):
+        return self._was.get(widget, {}).get(shown, shown)
+
+    # places
+    def _x(self, x):
+        return self.OFF if x >= 900 else x
+
+    def _made(self, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        return widget
+
+    def move(self, gui, widget, x, y):
+        self._at[widget] = (self._x(x), y)
+        if self._under is None or widget not in self._under:
+            self._qt.move(gui, widget, self._x(x), y)
+
+    def cover(self, gui, page):
+        """A page of its own on top of the plugin's page: everything that is not in `page` is parked."""
+        self._under = {w for w in self._at if w not in set(page)}
+        for widget in self._under:
+            self._qt.move(gui, widget, self.OFF, self._at[widget][1])
+
+    def uncover(self, gui):
+        under, self._under = self._under or (), None
+        for widget in under:
+            self._qt.move(gui, widget, *self._at[widget])
+
+    # widgets
+    def createLabel(self, gui, text, x, y, width=None, lines=1):
+        """width = the room of a label whose text changes (Silkbot sizes a label only once, by its first text),
+        lines = how many lines that text may take."""
+        if not width:
+            return self._made(self._qt.createLabel(gui, self.vi(text), self._x(x), y), x, y)
+        room = '<table width="%d"><tr><td>%s</td></tr></table>' % (width, '<br>'.join(['x'] * lines))
+        label = self._made(self._qt.createLabel(gui, room, self._x(x), y), x, y)
+        self.setText(gui, label, text)
+        return label
+
+    def createButton(self, gui, function, text, x, y):
+        return self._made(self._qt.createButton(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createCheckBox(self, gui, function, text, x, y):
+        return self._made(self._qt.createCheckBox(gui, function, self.vi(text), self._x(x), y), x, y)
+
+    def createLineEdit(self, gui, text, x, y, *size):
+        return self._made(self._qt.createLineEdit(gui, text, self._x(x), y, *size), x, y)
+
+    def createCombobox(self, gui, x, y, *size):
+        return self._made(self._qt.createCombobox(gui, self._x(x), y, *size), x, y)
+
+    def createList(self, gui, x, y, *size):
+        return self._made(self._qt.createList(gui, self._x(x), y, *size), x, y)
+
+    def setText(self, gui, widget, text):
+        shown = text if widget.kind == 'edit' else self._shown(widget, text)
+        if widget.kind in ('edit', 'combo', 'list') or shown != widget.value:
+            self._qt.setText(gui, widget, shown)
+
+    def text(self, gui, widget):
+        return self._word(widget, self._qt.text(gui, widget))
+
+    def append(self, gui, widget, text):
+        self._qt.append(gui, widget, self._shown(widget, text))
+
+    def clear(self, gui, widget):
+        self._was.pop(widget, None)
+        self._qt.clear(gui, widget)
+
+    def getItems(self, gui, widget):
+        return [self._word(widget, item) for item in self._qt.getItems(gui, widget)]
+
+    def remove(self, gui, widget, text):
+        self._qt.remove(gui, widget, self.vi(text))
+# ---- Silkbot page v1: end ----
+
+
+# What the player sees, in Vietnamese ({} = a changing part)
+_VI = {
+    'Queue & Start →': 'Hàng chờ / Chạy',
+    '← Item Setup': 'Quay lại chọn đồ',
+    'Refresh': 'Làm mới',
+    'Select Item': 'Chọn món này',
+    'Test One Roll': 'Quay thử 1 lần',
+    'START': 'Bắt đầu',
+    'STOP': 'Dừng',
+    'Debug to TXT': 'Ghi debug',
+    'Debug Folder': 'Thư mục debug',
+    'Add Item to Queue': 'Thêm vào hàng chờ',
+    'Add / Update': 'Thêm / Sửa',
+    'Remove Target': 'Xóa mục tiêu',
+    'Remove Item': 'Xóa món',
+    'Clear Queue': 'Xóa hết',
+    'All targets (AND)': 'Đủ mọi mục tiêu',
+    'Any target (OR)': 'Một mục tiêu là đủ',
+    '{} ITEM SETUP': '{}: CHỌN ĐỒ',
+    '{} AUTOMATION QUEUE': '{}: HÀNG CHỜ',
+    '{} / SETUP': '{} / CHỌN ĐỒ',
+    '{} / QUEUE': '{} / HÀNG CHỜ',
+    'TARGET BLUE LINES': 'SỐ DÒNG XANH CẦN ĐẠT',
+    'AVAILABLE STATS': 'CHỈ SỐ CÓ THỂ CHỌN',
+    'ITEM TARGETS': 'MỤC TIÊU CỦA MÓN',
+    'Ready': 'Sẵn sàng',
+    'No item selected': 'Chưa chọn món nào',
+    'No verified result yet': 'Chưa có kết quả nào',
+    'Durability': 'Độ bền',
+    'Attack Rate': 'Tỉ lệ đánh trúng',
+    'Evade Block': 'Né đỡ',
+    'Critical': 'Chí mạng',
+    'Evade Critical': 'Né chí mạng',
+    'Block': 'Tỉ lệ đỡ',
+    'Block Rate': 'Tỉ lệ đỡ',
+    'Parry Ratio': 'Tỉ lệ né',
+    'HP/MP Recovery': 'Hồi HP/MP',
+    'Frostbite Resist': 'Kháng tê cóng',
+    'Fire Resist': 'Kháng cháy',
+    'Lightning Resist': 'Kháng sét',
+    'Poison Resist': 'Kháng độc',
+    'Zombie Resist': 'Kháng thây ma',
+    'Stun Resist': 'Kháng choáng',
+    'CSMP Resist': 'Kháng CSMP',
+    'Disease Resist': 'Kháng bệnh',
+    'Sleep Resist': 'Kháng ngủ',
+    'Fear Resist': 'Kháng sợ hãi',
+    'Combustion Resist': 'Kháng thiêu đốt',
+    'Slot {} | +{} | {}': 'Ô {} | +{} | {}',
+    '{} Slot {} | {} | {}': '{} Ô {} | {} | {}',
+    'Slot {}: {} blue line(s)': 'Ô {}: {} dòng xanh',
+    'blue {}': 'dòng xanh {}',
+    'ALL: {}': 'Đủ hết: {}',
+    'ANY: {}': 'Một là đủ: {}',
+    '{} >= {} total': '{}: tổng từ {}',
+    '{} x{}': '{} x{}',
+    'Debug capture stopped: file unavailable or 10 MB limit reached': 'Đã dừng ghi debug: không ghi được file hoặc file đã tới 10 MB',
+    'Debug saved in Log/FWheelManager; use Debug Folder': 'Đã lưu debug trong Log/FWheelManager, bấm "Thư mục debug" để mở',
+    'Debug TXT: Log/FWheelManager (Debug Folder opens location)': 'Đang ghi debug vào Log/FWheelManager (bấm "Thư mục debug" để mở)',
+    'Could not create debug TXT in the phBot Log folder': 'Không tạo được file debug trong thư mục Log',
+    'Debug folder opened; send the latest FWheelManager_debug_*.txt': 'Đã mở thư mục debug, gửi file FWheelManager_debug_*.txt mới nhất',
+    'Could not open debug folder: check phBot Log/FWheelManager': 'Không mở được thư mục debug: xem Log/FWheelManager',
+    '{}: {} eligible inventory item(s) found': '{}: thấy {} món dùng được trong túi',
+    'Select an inventory item first': 'Hãy chọn một món trong túi trước',
+    '{} item selected; configure its target': 'Đã chọn món cho {}, giờ đặt mục tiêu cho nó',
+    'Select a stat first': 'Hãy chọn một chỉ số trước',
+    'Target value is outside the allowed range': 'Mục tiêu nằm ngoài mức cho phép',
+    'Target updated: {}': 'Đã sửa mục tiêu: {}',
+    'Target added: {}': 'Đã thêm mục tiêu: {}',
+    'Select a target to remove': 'Hãy chọn mục tiêu cần xóa',
+    'Removed {} target': 'Đã xóa mục tiêu {}',
+    'Blue-line target must be between 1 and 32': 'Số dòng xanh phải từ 1 tới 32',
+    'Add at least one stat target': 'Hãy thêm ít nhất một mục tiêu',
+    '{} queue target updated': 'Đã sửa mục tiêu trong hàng chờ {}',
+    'Item added to the {} queue': 'Đã thêm món vào hàng chờ {}',
+    'Stop the active operation before editing a queue': 'Hãy dừng việc đang chạy rồi mới sửa hàng chờ',
+    'Select a queued item first': 'Hãy chọn một món trong hàng chờ trước',
+    'Queued item removed': 'Đã xóa món khỏi hàng chờ',
+    'Stop the active operation before clearing a queue': 'Hãy dừng việc đang chạy rồi mới xóa hàng chờ',
+    '{} queue cleared': 'Đã xóa hết hàng chờ {}',
+    'All {} targets reached': '{}: mọi món đã đạt mục tiêu',
+    'Item moved or changed at slot {}': 'Món ở ô {} đã bị chuyển hoặc thay đổi',
+    '{} consumable not found': 'Trong túi không có vật phẩm {}',
+    'Inventory slot is outside packet range': 'Ô túi nằm ngoài mức cho phép',
+    '{} is rolling slot {}...': '{}: đang quay ô {}...',
+    '{} operation is already active': '{} đang chạy rồi',
+    'Add at least one item to the {} queue': 'Hãy thêm ít nhất một món vào hàng chờ {}',
+    'All {} queue items are already complete': 'Mọi món trong hàng chờ {} đã xong',
+    'Queued item changed at slot {}': 'Món trong hàng chờ ở ô {} đã thay đổi',
+    '{} automation started': '{}: đã bắt đầu',
+    'One-roll {} test sent; waiting for 0xB151...': '{}: đã gửi lần quay thử, chờ server trả lời...',
+    'Operation stopped': 'Đã dừng',
+    'No operation is running': 'Không có gì đang chạy',
+    'Item classification is unavailable': 'Không biết loại của món này',
+    'Impossible stat(s): {}': 'Món này không thể có: {}',
+    'No active item; operation stopped': 'Không còn món nào, đã dừng',
+    'Fate response could not be verified': 'Fate: không đọc được trả lời của server',
+    'Pen response could not be verified': 'Pen: không đọc được trả lời của server',
+    'Fortune response had no verified stats': 'Fortune: trả lời của server không có chỉ số nào đọc được',
+    '{} slot {} response processed': '{}: đã nhận kết quả ô {}',
+    'One-roll {} test completed': '{}: đã quay thử xong',
+    'Packet processing failed; operation stopped': 'Lỗi khi đọc gói tin, đã dừng',
+    'Disconnected; operation stopped': 'Mất kết nối, đã dừng',
+    'Disconnected': 'Mất kết nối',
+    'Unknown code {}': 'Mã lạ {}',
+}
+QtBind = SilkbotPage(QtBind, _VI)
+log = QtBind.logger(log)
+
 import json
 import os
 import re
@@ -23,7 +286,7 @@ from threading import Timer, RLock
 
 
 pName = 'FWheelManager'
-pVersion = '1.0'
+pVersion = '1.1'
 DISCORD_URL = ''
 
 OPCODE_REQUEST = 0x7151
@@ -34,7 +297,7 @@ COLOR_MUTED = '#9aa0ac'
 COLOR_SUCCESS = '#1f9d63'
 COLOR_WARNING = '#c98a1a'
 COLOR_ERROR = '#d93a4d'
-OFFSCREEN_X = 3000
+OFFSCREEN_X = -3000
 MAX_LINES = 32
 MAX_TARGET_VALUE = 2147483647
 
@@ -426,14 +689,14 @@ def html_safe(value):
 def set_status(message, color=COLOR_MUTED):
     debug_write('STATUS %s' % message)
     QtBind.setText(gui, lbl_status, fixed_width_text(
-        '<font color="%s"><b>%s</b></font>' % (color, html_safe(message)), 680))
+        '<font color="%s"><b>%s</b></font>' % (color, html_safe(message)), 740))
 
 
 def set_result(mode, message, color=COLOR_MUTED):
     debug_write('RESULT %s: %s' % (mode, message))
     states[mode]['last_result'] = message
     QtBind.setText(gui, result_labels[mode], fixed_width_text(
-        '<font color="%s">%s</font>' % (color, html_safe(message)), 680))
+        '<font color="%s">%s</font>' % (color, html_safe(message)), 740))
 
 
 def discord_clicked():
@@ -1178,7 +1441,7 @@ def show_view(mode, page='setup'):
         move_widgets(queue_widgets[current_mode], current_mode == mode and page == 'queue')
     QtBind.setText(gui, lbl_view, fixed_width_text(
         '<font color="%s"><b>%s / %s</b></font>' % (
-            COLOR_PRIMARY, MODE_LABELS[mode].upper(), page.upper()), 160))
+            COLOR_PRIMARY, MODE_LABELS[mode].upper(), page.upper()), 165))
     refresh_queue(mode)
 
 
@@ -1199,17 +1462,16 @@ def refresh_all_queues():
 
 
 gui = QtBind.init(__name__, pName)
-QtBind.createLabel(gui, '<font color="%s" size="4"><b>✦ %s</b></font>' % (COLOR_PRIMARY, pName), 12, 6)
-QtBind.createLabel(gui, '<font color="%s">v%s</font>' % (COLOR_MUTED, pVersion), 175, 12)
-QtBind.createButton(gui, 'show_fate', 'Fate', 245, 6)
-QtBind.createButton(gui, 'show_fortune', 'Fortune', 300, 6)
-QtBind.createButton(gui, 'show_pen', 'Pen', 370, 6)
-QtBind.createLabel(gui, u'<font color="%s"><b>⚜ Made By Silkbot</b></font>' % COLOR_PRIMARY, 565, 11)
-QtBind.createLineEdit(gui, '', 12, 30, 696, 1)
-chk_debug = QtBind.createCheckBox(gui, 'debug_changed', 'Debug to TXT', 190, 42)
-QtBind.createButton(gui, 'debug_folder_clicked', 'Debug Folder', 310, 38)
-lbl_view = QtBind.createLabel(gui, fixed_width_text('<font color="%s"><b>FATE / SETUP</b></font>' % COLOR_PRIMARY, 160), 12, 42)
-lbl_status = QtBind.createLabel(gui, fixed_width_text('<font color="%s"><b>Ready</b></font>' % COLOR_MUTED, 680), 12, 294)
+QtBind.createLabel(gui, '<b>%s v%s</b>' % (__silkbot_name__, pVersion), 10, 10)
+QtBind.createButton(gui, 'show_fate', 'Fate', 245, 8)
+QtBind.createButton(gui, 'show_fortune', 'Fortune', 330, 8)
+QtBind.createButton(gui, 'show_pen', 'Pen', 415, 8)
+QtBind.createLabel(gui, 'Made By Silkbot', 665, 10)
+QtBind.createLineEdit(gui, '', 10, 37, 750, 1)
+chk_debug = QtBind.createCheckBox(gui, 'debug_changed', 'Debug to TXT', 190, 47)
+QtBind.createButton(gui, 'debug_folder_clicked', 'Debug Folder', 290, 46)
+lbl_view = QtBind.createLabel(gui, fixed_width_text('<font color="%s"><b>FATE / SETUP</b></font>' % COLOR_PRIMARY, 165), 10, 48)
+lbl_status = QtBind.createLabel(gui, fixed_width_text('<font color="%s"><b>Ready</b></font>' % COLOR_MUTED, 740), 10, 330)
 
 setup_widgets = {mode: [] for mode in MODES}
 queue_widgets = {mode: [] for mode in MODES}
@@ -1224,36 +1486,36 @@ result_labels = {}
 
 for _mode_index, _mode in enumerate(MODES):
     _hidden = _mode != 'fate'
-    _x = OFFSCREEN_X if _hidden else 12
-    _title = QtBind.createLabel(gui, '<font color="%s"><b>%s ITEM SETUP</b></font>' % (COLOR_PRIMARY, MODE_LABELS[_mode].upper()), _x, 66)
-    _refresh = QtBind.createButton(gui, _mode + '_refresh_inventory', '↻ Refresh', _x, 86)
-    _inspect = QtBind.createButton(gui, _mode + '_inspect', 'Select Item', OFFSCREEN_X if _hidden else 105, 86)
-    _test = QtBind.createButton(gui, _mode + '_test', 'Test One Roll', OFFSCREEN_X if _hidden else 205, 86)
-    _queue_page = QtBind.createButton(gui, _mode + '_queue', 'Queue & Start →', OFFSCREEN_X if _hidden else 610, 42)
-    _list = QtBind.createList(gui, _x, 114, 360, 130)
-    _selected = QtBind.createLabel(gui, fixed_width_text('<font color="%s">No item selected</font>' % COLOR_MUTED, 350), _x, 252)
+    _x = OFFSCREEN_X if _hidden else 10
+    _title = QtBind.createLabel(gui, '<font color="%s"><b>%s ITEM SETUP</b></font>' % (COLOR_PRIMARY, MODE_LABELS[_mode].upper()), _x, 81)
+    _refresh = QtBind.createButton(gui, _mode + '_refresh_inventory', '↻ Refresh', _x, 104)
+    _inspect = QtBind.createButton(gui, _mode + '_inspect', 'Select Item', OFFSCREEN_X if _hidden else 95, 104)
+    _test = QtBind.createButton(gui, _mode + '_test', 'Test One Roll', OFFSCREEN_X if _hidden else 205, 104)
+    _queue_page = QtBind.createButton(gui, _mode + '_queue', 'Queue & Start →', OFFSCREEN_X if _hidden else 630, 46)
+    _list = QtBind.createList(gui, _x, 135, 370, 150)
+    _selected = QtBind.createLabel(gui, fixed_width_text('<font color="%s">No item selected</font>' % COLOR_MUTED, 370), _x, 293)
     inventory_lists[_mode] = _list
     selected_labels[_mode] = _selected
     setup_widgets[_mode].extend([
-        (_title, 12, 66), (_refresh, 12, 86), (_inspect, 105, 86), (_test, 205, 86),
-        (_queue_page, 610, 42), (_list, 12, 114), (_selected, 12, 252)
+        (_title, 10, 81), (_refresh, 10, 104), (_inspect, 95, 104), (_test, 205, 104),
+        (_queue_page, 630, 46), (_list, 10, 135), (_selected, 10, 293)
     ])
     if _mode == 'fate':
-        _target_label = QtBind.createLabel(gui, '<font color="%s"><b>TARGET BLUE LINES</b></font>' % COLOR_PRIMARY, 400 if not _hidden else OFFSCREEN_X, 70)
-        _input = QtBind.createLineEdit(gui, '6', 400 if not _hidden else OFFSCREEN_X, 94, 48, 20)
-        _add = QtBind.createButton(gui, 'fate_queue_item', 'Add Item to Queue', 460 if not _hidden else OFFSCREEN_X, 90)
+        _target_label = QtBind.createLabel(gui, '<font color="%s"><b>TARGET BLUE LINES</b></font>' % COLOR_PRIMARY, 400 if not _hidden else OFFSCREEN_X, 81)
+        _input = QtBind.createLineEdit(gui, '6', 400 if not _hidden else OFFSCREEN_X, 105, 48, 22)
+        _add = QtBind.createButton(gui, 'fate_queue_item', 'Add Item to Queue', 460 if not _hidden else OFFSCREEN_X, 104)
         target_inputs[_mode] = _input
-        setup_widgets[_mode].extend([(_target_label, 400, 70), (_input, 400, 94), (_add, 460, 90)])
+        setup_widgets[_mode].extend([(_target_label, 400, 81), (_input, 400, 105), (_add, 460, 104)])
     else:
         _stats_label = QtBind.createLabel(gui, '<font color="%s"><b>AVAILABLE STATS</b></font>' % COLOR_PRIMARY, OFFSCREEN_X, 70)
         _targets_label = QtBind.createLabel(gui, '<font color="%s"><b>ITEM TARGETS</b></font>' % COLOR_PRIMARY, OFFSCREEN_X, 70)
-        _stats = QtBind.createList(gui, OFFSCREEN_X, 92, 145, 120)
-        _targets = QtBind.createList(gui, OFFSCREEN_X, 92, 155, 120)
-        _input = QtBind.createLineEdit(gui, '1' if _mode == 'fortune' else '10', OFFSCREEN_X, 222, 50, 20)
+        _stats = QtBind.createList(gui, OFFSCREEN_X, 104, 170, 130)
+        _targets = QtBind.createList(gui, OFFSCREEN_X, 104, 180, 130)
+        _input = QtBind.createLineEdit(gui, '1' if _mode == 'fortune' else '10', OFFSCREEN_X, 243, 64, 22)
         _add_target = QtBind.createButton(gui, _mode + '_add_target', 'Add / Update', OFFSCREEN_X, 218)
         _remove_target = QtBind.createButton(gui, _mode + '_remove_target', 'Remove Target', OFFSCREEN_X, 248)
         if _mode == 'fortune':
-            _match_logic = QtBind.createCombobox(gui, OFFSCREEN_X, 248, 120, 20)
+            _match_logic = QtBind.createCombobox(gui, OFFSCREEN_X, 275, 170, 22)
             QtBind.append(gui, _match_logic, 'All targets (AND)')
             QtBind.append(gui, _match_logic, 'Any target (OR)')
             match_logic_widgets[_mode] = _match_logic
@@ -1265,28 +1527,28 @@ for _mode_index, _mode in enumerate(MODES):
         target_lists[_mode] = _targets
         target_inputs[_mode] = _input
         setup_widgets[_mode].extend([
-            (_stats_label, 400, 70), (_targets_label, 560, 70), (_stats, 400, 92),
-            (_targets, 560, 92), (_input, 400, 222), (_add_target, 460, 218),
-            (_remove_target, 560, 218),
-            (_add_queue, 530 if _mode == 'fortune' else 400, 248)
+            (_stats_label, 400, 81), (_targets_label, 580, 81), (_stats, 400, 104),
+            (_targets, 580, 104), (_input, 400, 243), (_add_target, 475, 242),
+            (_remove_target, 580, 242),
+            (_add_queue, 580, 275)
         ])
         if _match_logic is not None:
-            setup_widgets[_mode].append((_match_logic, 400, 248))
+            setup_widgets[_mode].append((_match_logic, 400, 275))
 
 for _mode in MODES:
     _back = QtBind.createButton(gui, _mode + '_setup', '← Item Setup', OFFSCREEN_X, 42)
     _header = QtBind.createLabel(gui, '<font color="%s"><b>%s AUTOMATION QUEUE</b></font>' % (COLOR_PRIMARY, MODE_LABELS[_mode].upper()), OFFSCREEN_X, 70)
-    _queue = QtBind.createList(gui, OFFSCREEN_X, 94, 535, 118)
+    _queue = QtBind.createList(gui, OFFSCREEN_X, 104, 640, 150)
     _remove = QtBind.createButton(gui, _mode + '_remove_queue', 'Remove Item', OFFSCREEN_X, 94)
     _clear = QtBind.createButton(gui, _mode + '_clear_queue', 'Clear Queue', OFFSCREEN_X, 126)
     _start = QtBind.createButton(gui, _mode + '_start', '▶ START', OFFSCREEN_X, 224)
     _stop = QtBind.createButton(gui, 'stop_clicked', '■ STOP', OFFSCREEN_X, 224)
-    _result = QtBind.createLabel(gui, fixed_width_text('<font color="%s">No verified result yet</font>' % COLOR_MUTED, 680), OFFSCREEN_X, 260)
+    _result = QtBind.createLabel(gui, fixed_width_text('<font color="%s">No verified result yet</font>' % COLOR_MUTED, 740), OFFSCREEN_X, 297)
     queue_lists[_mode] = _queue
     result_labels[_mode] = _result
     queue_widgets[_mode].extend([
-        (_back, 610, 42), (_header, 12, 70), (_queue, 12, 94), (_remove, 560, 94),
-        (_clear, 560, 126), (_start, 12, 224), (_stop, 105, 224), (_result, 12, 260)
+        (_back, 630, 46), (_header, 10, 81), (_queue, 10, 104), (_remove, 660, 104),
+        (_clear, 660, 134), (_start, 10, 264), (_stop, 95, 264), (_result, 10, 297)
     ])
 
 log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
@@ -1294,4 +1556,4 @@ log('[%s] Loaded - ⚜ Made By Silkbot' % pName)
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 w-DHtpSTdCW6sh6jdGq16NiFyTr7O1Q0mOY20SHzjJXhTkIlnUaMbcYZlMnp53FKlK5hmPNFrMcbnNvn3Xv3OQ
+# silkbot-seal: k1 ukz9uSpdjM7i5ZVAX0vMg95KtDeVxub_cHfyV-DqZYBskPkMZylqi89dVkOLHGlBIPwSCILcp0Kn92jMqAsaaA
