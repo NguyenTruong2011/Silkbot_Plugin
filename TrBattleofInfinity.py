@@ -1160,4 +1160,4 @@ if not os.path.exists(path):
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 VlFAf98EUxycVsvVAFruRLaqzWZJIdi22lSAHmb9cXhO21QYbJOa5oKA6NkH1pdf8oOG8t_gdrFyVPkHpvoK3g
+# silkbot-seal: k2 _jr8HPnxGNf6wOwI17xWEh0F_QeITz7n-_sSYasg28eBFcUQ6RrfMCLnpeY8v_LLWhu54jRBoyHjWohsbO1s2A

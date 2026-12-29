@@ -428,4 +428,4 @@ log('Plugin: [%s] Version %s Loaded' % (name, version))
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 qEBNtDWlujjt7kXfGy2So_jJWtZt7BWEII0WfLsbzOTiVzcaJVobCas1XSjiDPNs_BcZ0jZ51O27FQz5bYFT5A
+# silkbot-seal: k2 nyXuKYG3dy-1QaGIQrakRbawfb5xD5ku9gcgWjcKcJaQxxquqZzFGWoROpIGjwU7BrTfGs23o_BuVwEbQm-R8Q

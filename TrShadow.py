@@ -1434,4 +1434,4 @@ auto_refresh_inventory_on_load()
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 8-kEWPRGgve-lXg1HXzswhlLxTdoVQg5IuDWe5MhVscpN01X6_VtJypXnTRDAHko4U1rKRRoMOiHL_LEv-UTKw
+# silkbot-seal: k2 n7gN8KXRSdh3yApsplBxYYXV6CPxjOg_UoppDRLy2Q95Ho2UtLWMxEzTU3zjx1OnWuTdRa4D8a-IgCwF5ZRZXA

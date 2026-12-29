@@ -576,4 +576,4 @@ if load_config().get("Enabled") and not _launch_character():
 # ---- Silkbot: entry points for this plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 tvcTawEy4sS_w1l0uBx4EwP0l4rCweJipKZgSHLnHmPr5SBfJ6L0R1Rgi8izynQzK9Ih8YQjomnSqKCsTGqoJg
+# silkbot-seal: k2 ju7afiEOmN0vyXpLDawcrCwc_yTxPany48rtJMKZSDqTcXyvsn2krLJ_OPacHViuSz5g17EG5zhGcBuNvrxArw

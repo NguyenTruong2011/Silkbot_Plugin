@@ -1020,4 +1020,4 @@ autosave = SilkbotAutosave('TrNotify', read_settings, show_settings, shared=True
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 S1bit0DFcDEOZ2Nf33w48P5lLCKpMNy_z3ISJ4Bx_NvxvKAHYJnFGZkdufLFyP8BSbtSVFAFIyu5j9-904XprA
+# silkbot-seal: k2 HBrURPzwwo8Bx4hwOB7luhOkCtbHsTwZc2HquGpRvBTusEGCc7ABh_qivFdDQZhH92ZFzKOdVenIpKco7M0h9Q

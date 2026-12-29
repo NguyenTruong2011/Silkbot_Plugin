@@ -758,4 +758,4 @@ def event_loop():
 
 
 log('Plugin: ' + name + ' v' + str(version) + ' successfully loaded')
-# silkbot-seal: k1 vCoNlPCL3DYOy3hOJ8aJ1GoodfGLl1h63hrkoDb6iajlf1yjIAm20dxQ3bTXILikrEElDnq1duZ3ZuIJSfHiiQ
+# silkbot-seal: k2 jYtvarlDtjXpQ3W4_yoZ4c71J9OBQcPlurRgGNE04sFah3Zlcz8YAUwDw4f6J7reu-uFbzO9qPbDLbHTMyzPcg

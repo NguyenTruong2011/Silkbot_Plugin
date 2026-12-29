@@ -2810,4 +2810,4 @@ autosave = SilkbotAutosave('xCaravan', _read_settings, _show_settings,
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 lRxWxYHR0PLCMjxVryoyIlQVFEM48ZyO-H783EJV1AtCgCu0nVlDCNdEaLWBDpbjSZshX-rXnib0OFJxAfBAow
+# silkbot-seal: k2 kdZuuMUCYSS500tX1jl91qVV6nFxDC3k_l_aAf860gUpmYWOp68aTgMiH_lHvwBLAe8OfrQubTv-L-vgE7-ovQ

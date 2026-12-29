@@ -1297,4 +1297,4 @@ else:
 # ---- Silkbot: entry points for this phBot plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
-# silkbot-seal: k1 Zypi-hmBoq6kGbwszQ4Qi_nlQCBrwKNRHOhdHJJbRnCpj0BHGzOJAHwrbU5zWCT-KF5WWGC2Z8tUDeGDomZdVA
+# silkbot-seal: k2 lzUVG0k7BhwAL5YCXJxNIrQbA8QUN1wrT_FgTxpX6zyMIpQoCKL0sFk4lVPzLbXYdIN2XmbNut8RFtNAHH-xvQ
