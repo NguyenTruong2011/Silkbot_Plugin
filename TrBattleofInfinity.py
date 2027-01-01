@@ -1,7 +1,7 @@
 # Name: TrBattleofInfinity
 # Description: Battle of Infinity (Battlefield of Infinity): registers at the Arena Manager, takes the morph, fights the stages, picks the rewards, again until the day's entries are used.
 # Author: Silkbot
-# Version: 1.1
+# Version: 1.3
 #
 # Silkbot edition (S69, 2026-12-05) of the phBot plugin 'Battle of Infinity' 1.11 (BattleofInfinity.py, first
 # written by Bunker141, github.com/Bunker141/Phbot-Plugins). Silkbot's phBot compatibility layer runs it.
@@ -18,7 +18,12 @@
 #   User\PyPlugins\Battle of Infinity\<server>_<character>.json is written, only when something really changed.
 #   Level and morph are saved too (before: never, and everything else only with Start). What the plugin ticks by
 #   itself (by level, solo -> party, "BOI" in a script, finished) is not taken for the player's choice.
-# Not in Silkbot: phBot profiles, so "Party mode profile" and "Training profile" do nothing (one log line).
+# - 1.2 (2026-12-30): the script command BOI only starts the plugin, it never stops one that runs (Training can run a
+#   script that ends in a town twice: the second BOI line pressed Stop half a second after the first pressed Start);
+#   Start pressed inside the arena no longer leaves the button on "Stop" with nothing running.
+# - 1.3 (2026-12-31): "Party mode profile" and "Training profile" change the Silkbot profile (empty = the profile in
+#   use stays); entries used up: party mode only when "Change to party mode" is ticked, "Terminate Bot when finished"
+#   works at every level, and with nothing ticked the plugin stops instead of registering every 60 s.
 # Script command, as in phBot: BOI,solo,A / BOI,party,B (walk / town scripts).
 
 __silkbot_name__ = 'TrBattleofInfinity'
@@ -34,7 +39,7 @@ import random
 from operator import add, sub
 
 name = 'Battle of Infinity'
-version = 1.1  # S69: Silkbot numbers its plugins from 1.0 (the phBot original was 1.11)
+version = 1.3  # S69: Silkbot numbers its plugins from 1.0 (the phBot original was 1.11)
 NewestVersion = 0
 RegRefusals = 0  # S69: registrations refused in a row
 RegSlowDelay = 60000  # S69: ms between tries after 3 refusals in a row
@@ -247,22 +252,88 @@ def button_start():
 			if not get_character_data():  # S69: before, an error in the log
 				log('Plugin: Enter the game first')
 				return
+			if WheresWaldo():  # S69 (1.2): not started, so the button stays "Start"
+				log('Plugin: Start the Plugin Outside!')
+				return
 			Started = True
 			QtBind.setText(gui,buttonStartStop,'  Stop  ')
-			if WheresWaldo():
-				log('Plugin: Start the Plugin Outside!')
-			else:
-				Registering = True
+			Registering = True
 			return
 	elif Started == True:
-		Started = False
-		Attacking = False
-		Registering = False
-		WaitingforParty = False
-		Picking = False
-		Inside = False
-		QtBind.setText(gui,buttonStartStop,'  Start  ')
-		RestoreTrainingArea()  # S69
+		StopPlugin()
+
+def StopPlugin():
+	global Started, Registering, Attacking, WaitingforParty, Picking, Inside
+	Started = False
+	Attacking = False
+	Registering = False
+	WaitingforParty = False
+	Picking = False
+	Inside = False
+	QtBind.setText(gui,buttonStartStop,'  Start  ')
+	RestoreTrainingArea()  # S69
+
+# ---- S69 (1.3): Silkbot's own profiles in place of phBot's set_profile ----
+def SilkbotCore():
+	# RSBot.Core of the running Silkbot; "RSBot" in sys.modules is the Python API, so it is put aside for the import
+	import importlib, sys
+	saved = sys.modules.pop('RSBot', None)
+	try:
+		return [importlib.import_module(n) for n in ('RSBot.Core', 'RSBot.Core.Components', 'RSBot.Core.Event')]
+	finally:
+		if saved is not None:
+			sys.modules['RSBot'] = saved
+
+def PluginTicked(core, comp, profile):
+	# the plugins of a profile are the ticked ones in its settings file; a file that cannot be read = not ticked
+	character = str(comp.ProfileManager.SelectedCharacter or '')
+	with open(str(core.GlobalConfig.S69_FileFor(profile, character)), 'r', encoding='utf-8-sig') as f:
+		data = json.load(f)
+	names = str(data.get('Silkbot.Python.S69_Enabled', data.get('RSBot.Python.S69_Enabled', '')))
+	return (__silkbot_name__ + '.py').lower() in [n.strip().lower() for n in names.split('|')]
+
+def ChangeProfile(name, goesOn):
+	# goesOn = the plugin works on after the change: it must be ticked in the new profile, else Silkbot switches it off.
+	# Refused = the reason in the log, the profile in use stays.
+	name = name.strip()
+	if not name:
+		return False
+	try:
+		core, comp, event = SilkbotCore()
+		found = [str(p) for p in comp.ProfileManager.Profiles if str(p).lower() == name.lower()]
+		if not found:
+			log('Plugin: There is no profile [%s], the profile in use stays' % name)
+			return False
+		if found[0] == str(comp.ProfileManager.SelectedProfile):
+			return True
+		if goesOn and not PluginTicked(core, comp, found[0]):
+			log('Plugin: %s is not ticked in profile [%s], the profile in use stays. Tick it there first' % (__silkbot_name__, found[0]))
+			return False
+		log('Plugin: Changing to profile [%s]' % found[0])
+		event.EventManager.FireEvent('OnS69ChangeProfile', found[0])
+		return True
+	except Exception as ex:
+		log('Plugin: The profile could not be changed to [%s] (%s: %s)' % (name, type(ex).__name__, ex))
+		return False
+
+def PartyChosen():
+	return any(QtBind.isChecked(gui,cbx) for cbx in (cbxPT71to80,cbxPT81to90,cbxPT91to100,cbxPT101to110))
+
+def EntriesUsed():
+	# solo used up: party mode when it is ticked; everything used up: AllDone
+	if not PartyChosen() and QtBind.isChecked(gui,cbxChange):
+		ChangetoParty()
+	else:
+		AllDone()
+
+def AllDone():
+	if QtBind.isChecked(gui,cbxTerminate):
+		Terminate()
+	elif QtBind.isChecked(gui,cbxFinished):
+		ReturntoTraining()
+	else:
+		StopPlugin()
+		log('Plugin: No entries left today, the plugin stops')
 
 
 def Register():
@@ -598,7 +669,18 @@ def OptionsSelected():
 
 # script command BOI,type,morph
 #ex..BOI,solo,A .... BOI,party,B
+def StartFromScript():
+	# S69 (1.2): the button starts AND stops; a script line only starts, however often it runs.
+	if not Started:
+		button_start()
+	elif not Inside:
+		stop_bot()  # the plugin already registers: the bot must not walk the character away
+
 def BOI(args):
+	if Started:  # S69 (1.2): the running match keeps its choices
+		log('Plugin: Battle of infinity is already running, the BOI line changes nothing')
+		Timer(1.0, StartFromScript, ()).start()
+		return 0
 	ClearGUI('Morph',None)
 	ClearGUI('Reg',None)
 	type = args[1]
@@ -642,7 +724,7 @@ def BOI(args):
 			QtBind.setChecked(gui,cbxTombSnakeLady,True)
 	NotePluginChoice()  # S69: the script's choice, the player's saved one stays
 	log('Plugin: Setting Battle of infinity settings')
-	Timer(1.0, button_start, ()).start()
+	Timer(1.0, StartFromScript, ()).start()
 	return 0
 
 def RemoveMorph():
@@ -656,12 +738,13 @@ def RemoveMorph():
 			
 
 def ChangetoParty():
+	global RegRefusals
+	RegRefusals = 0  # S69: the refusals of the solo entries do not slow down the party entries
+	log('Plugin: Solo is done, changing to party mode')
 	ClearGUI('Morph',None)
 	ClearGUI('Reg',None)
 	lvl =  get_character_data()['level']
-	profile = QtBind.text(gui,txtPartyProfile)
-	if profile:
-		set_profile(profile)
+	ChangeProfile(QtBind.text(gui,txtPartyProfile), True)
 	if lvl >= 71 and lvl <= 80:
 		QtBind.setChecked(gui,cbxPT71to80,True)
 		QtBind.setChecked(gui,cbxYeoha,True)
@@ -694,9 +777,7 @@ def ReturntoTraining():
 		SoloCount = 0
 		QtBind.setText(gui,buttonStartStop,'  Start  ')
 		RestoreTrainingArea()  # S69: Start Bot below must go to the player's own training place
-		profile = QtBind.text(gui,txtFinishedProfile)
-		if profile:
-			set_profile(profile)
+		ChangeProfile(QtBind.text(gui,txtFinishedProfile), False)
 		Timer(1.0, use_return_scroll, ()).start()
 		Timer(10.0, start_bot, ()).start()
 
@@ -807,22 +888,11 @@ def handle_joymax(opcode, data):
 				log('Plugin: You are not the required level to enter!')
 			elif response == 39:
 				log("Plugin: You've entered too many times!")
-				#for solo only
-				if not QtBind.isChecked(gui,cbxChange) and QtBind.isChecked(gui,cbxFinished):
-					ReturntoTraining()
-				elif QtBind.isChecked(gui,cbxChange) and QtBind.isChecked(gui,cbxSolo71to80) or QtBind.isChecked(gui,cbxSolo81to90) or QtBind.isChecked(gui,cbxSolo91to100) or QtBind.isChecked(gui,cbxSolo101to110):
-					ChangetoParty()
-				elif QtBind.isChecked(gui,cbxFinished) and QtBind.isChecked(gui,cbxPT71to80) or QtBind.isChecked(gui,cbxPT81to90)  or QtBind.isChecked(gui,cbxPT91to100) or QtBind.isChecked(gui,cbxPT101to110):
-					ReturntoTraining()
-				elif QtBind.isChecked(gui,cbxTerminate):
-					Terminate()
+				EntriesUsed()  # S69 (1.3)
 			elif response == 40:
 				log("Plugin: The Party Master must enter first!")
 				if PartyCount >= 2:
-					if QtBind.isChecked(gui,cbxTerminate):
-						Terminate()
-					elif QtBind.isChecked(gui,cbxFinished):
-						ReturntoTraining()
+					AllDone()  # S69 (1.3)
 			elif response == 66:
 				log("Plugin: You cannot be in a party to enter solo")
 				if QtBind.isChecked(gui,cbxSolo71to80) or QtBind.isChecked(gui,cbxSolo81to90) or QtBind.isChecked(gui,cbxSolo91to100) or QtBind.isChecked(gui,cbxSolo101to110):
