@@ -1,7 +1,7 @@
 # Name: TrRewardsCollector
 # Description: Nhận quà trong hộp thư (thư thưởng của hệ thống): bấm một nút, hoặc tự nhận khi có thư mới.
 # Author: Silkbot
-# Version: 1.0
+# Version: 1.2
 #
 # S69 (2026-12-31, user: "chuyển đổi cái này lại thành dùng cho silkbot ... dùng cho việc nhận thưởng của vtc").
 # Same job as the phBot plugin RewardsCollector (Bunker141); written new for Silkbot from packets recorded on SROVN:
@@ -12,6 +12,11 @@
 #   mail    <u64 id> 00 <u16 n><sender> <u16 n><title, UTF-16> <u32 sent> <u32 end> <u8 items> <u32 item id>...
 # One request at a time, the next one only after the answer and a pause. All requests, log lines and changes of the
 # page are made in event_loop; the packet thread only writes down what it saw.
+# 1.1 (2027-01-01, user: "chỉ nhận được khi trong thành thôi"): works only in a town; a known list stays
+# known after a teleport (new mails are announced by 0x38DD); laid out for the real page, 764 x 388.
+# 1.2 (2027-01-01, user: "lần đầu lỗi, phải phù thì mới hết lỗi"): the server gives the list ONCE per map load (measured:
+# refused 0xB0DE 02 05 07 DC also 30 s later, fine after the next teleport). The mailbox opened in the game uses it up. So the
+# list Silkbot kept (S69_MailboxGuard.S69_Known) is read first; an older Silkbot: wait for the next teleport, no retry by time.
 # Updates: Silkbot's own button PyPlugins > Cập nhật (repository Silkbot_Plugin); this page only says that there is one.
 
 __silkbot_name__ = 'TrRewardsCollector'
@@ -25,7 +30,7 @@ import time
 import urllib.request
 
 name = 'TrRewardsCollector'
-version = '1.0'
+version = '1.2'
 UPDATE_URL = 'https://raw.githubusercontent.com/NguyenTruong2011/Silkbot_Plugin/main/TrRewardsCollector.py'
 
 MIN_FREE = 3         # fewer free bag cells than this: nothing more is taken
@@ -33,9 +38,33 @@ FIRST_CELL = 17      # the server itself puts nothing into the cells 13-16
 GAP = 1.0            # seconds between an answer and the next request
 ANSWER = 5.0         # seconds to wait for an answer
 AFTER_TELEPORT = 5.0
+LIST_TRIES = 3       # lists refused in one round, each after another teleport: then it stops
+OUT_OF_TOWN = 20.0   # a running round waits this long for the town (loading screen), then it stops
 MAX_REFUSED = 3      # refusals in a row
 
 TITLES = {'UIIT_VENEFICA_PARTY_REWARD_TITLE': 'Thưởng PT Venefica', 'UIIT_INFINITY_SERVER_TITLE': 'Thưởng Vô Cực Chiến Trường'}
+
+_guard = None        # Silkbot's own copy of the mailbox list (S69_MailboxGuard), None = an older Silkbot
+
+
+def _load_guard():
+    global _guard
+    try:
+        import importlib
+        import sys
+        import clr  # noqa: F401
+        saved = sys.modules.pop('RSBot', None)
+        try:
+            guard = importlib.import_module('RSBot.Core.Network').S69_MailboxGuard
+            _guard = guard if hasattr(guard, 'S69_Known') else None
+        finally:
+            if saved is not None:
+                sys.modules['RSBot'] = saved
+    except Exception:
+        _guard = None
+
+
+_load_guard()
 
 _lock = threading.RLock()  # never held while something is logged or sent
 _turn = threading.Lock()   # Silkbot may call event_loop again while the last call still runs
@@ -44,7 +73,7 @@ _mails = {}          # id -> {'title', 'system', 'items'}
 _claimed = {}        # id -> True: taken already (kept in the settings: a taken mail stays in the box for days)
 _refused = set()     # ids refused since the character entered: not asked again
 _answers = []        # (kind, ok, id, bytes) for the running round
-_flags = {'list': False, 'notice': False, 'auto_at': 0.0, 'who': '', 'look': True, 'newest': None, 'order': ''}
+_flags = {'list': False, 'list_at': 0.0, 'moved_at': 0.0, 'notice': False, 'auto_at': 0.0, 'who': '', 'look': True, 'newest': None, 'order': ''}
 _run = {}            # the running round, {} = none
 _shown = {}
 
@@ -83,6 +112,25 @@ def _read_list(data):
     return struct.unpack_from('<H', data, 2)[0], mails
 
 
+def _read_known():
+    """The list the game got before this plugin was switched on, and what happened to the mails since. Sends nothing."""
+    if _guard is None or _flags['list']:
+        return
+    try:
+        packets = [str(p).split(' ', 1) for p in _guard.S69_Known()]
+    except Exception:
+        return
+    with _lock:
+        said, notice = len(_lines), _flags['notice']
+        for opcode, data in packets:
+            try:
+                _packet(int(opcode, 16), bytes.fromhex(data))
+            except (ValueError, struct.error, IndexError):
+                pass
+        del _lines[said:], _answers[:]
+        _flags['notice'] = notice
+
+
 def _ids(data, at, count):
     """`count` equal blocks from `at` to the end, each beginning with a mail id."""
     size = (len(data) - at) // count if count else 0
@@ -115,7 +163,7 @@ def _packet(opcode, data):
         if ok:
             count, mails = _read_list(data)
             _mails.update(mails)
-            _flags['list'] = True
+            _flags.update(list=True, list_at=time.time())
             if count > len(_mails):
                 _say('Server báo %d thư, plugin đọc được %d.' % (count, len(_mails)))
         _answers.append(('list', ok, 0, data))
@@ -156,15 +204,24 @@ def _waiting():
         return [i for i in sorted(_mails) if _mails[i]['system'] and _mails[i]['items'] and i not in _claimed and i not in _refused]
 
 
+def _town():
+    try:
+        return bool(in_town())
+    except NameError:  # a Silkbot without this answer
+        return True
+
+
 def _start(ask):
     """ask = the list may be asked for. After a notice the mail is known already."""
+    if ask:
+        _read_known()
     with _lock:
         del _answers[:]
         _flags['notice'] = False
         _flags['auto_at'] = 0.0
-        known = _flags['list']
+        known = _flags['list'] and (bool(_waiting()) or _flags['moved_at'] <= _flags['list_at'])
     _run.clear()
-    _run.update(todo='list' if ask and not known else 'take', wait='', id=0, at=0.0, taken=0, refused=0)
+    _run.update(todo='list' if ask and not known else 'take', wait='', id=0, at=0.0, taken=0, refused=0, tries=0, begun=time.time(), out=0.0, held=0.0)
 
 
 def _stop(text):
@@ -203,6 +260,21 @@ def _round(now):
         _run.update(wait='', at=now + GAP)
         _answered(kind, ok, data)
         return
+    if _run['held']:  # the list was refused: the next teleport, or the list the game itself got
+        if _flags['list_at'] > _run['begun']:
+            _run.update(held=0.0, todo='take', at=now)
+        elif _flags['moved_at'] > _run['held']:
+            _run.update(held=0.0, at=now + AFTER_TELEPORT)
+        else:
+            return
+    if not _town():  # also while a map loads
+        _run['out'] = _run['out'] or now
+        if now - _run['out'] >= OUT_OF_TOWN:
+            _stop('Nhân vật không ở trong thành: dừng nhận.')
+        return
+    _run['out'] = 0.0
+    if _run['todo'] == 'list' and _flags['list_at'] > _run['begun']:
+        _run.update(todo='take', at=now)  # the game itself asked for it meanwhile
     if now < _run['at']:
         return
 
@@ -230,10 +302,16 @@ def _answered(kind, ok, data):
     if kind == 'list':
         _run['todo'] = 'take'
         if not ok:
-            if not _waiting():
-                _stop('Server không cho đọc hộp thư lúc này (%s): dịch chuyển một lần rồi bấm lại.' % code)
-            else:
+            if _waiting():
                 _say('Server không cho đọc hộp thư (%s): chỉ nhận các thư đã biết.' % code)
+            elif _flags['list']:
+                pass  # the list known before still counts: nothing to take
+            elif _run['tries'] < LIST_TRIES:
+                _run['tries'] += 1
+                _run.update(todo='list', held=time.time())
+                _say('Hộp thư đã được đọc trong lần vào map này (%s): plugin tự nhận sau lần dịch chuyển kế tiếp, không cần bấm lại.' % code)
+            else:
+                _stop('Server vẫn không cho đọc hộp thư (%s): dừng.' % code)
         return
     if kind == 'delete':
         if not ok:
@@ -286,21 +364,20 @@ def _version_text():
 # Window
 
 def _wide(text):
-    """A label is sized once: made 750 wide."""
-    return '<table width="750"><tr><td>%s</td></tr></table>' % text
+    """A label is sized once: made 740 wide."""
+    return '<table width="740"><tr><td>%s</td></tr></table>' % text
 
 
 gui = QtBind.init(__name__, name)
 
-btnTake = QtBind.createButton(gui, 'take_clicked', 'Nhận tất cả', 10, 10)
-btnStop = QtBind.createButton(gui, 'stop_clicked', 'Dừng', 120, 10)
-lblState = QtBind.createLabel(gui, _wide('Chưa đọc hộp thư'), 10, 44)
-chkAuto = QtBind.createCheckBox(gui, 'tick_changed', 'Tự nhận khi có thư thưởng mới (5 giây sau lần dịch chuyển kế tiếp)', 10, 72)
-chkDelete = QtBind.createCheckBox(gui, 'tick_changed', 'Xóa thư sau khi nhận xong', 10, 98)
-lblRule = QtBind.createLabel(gui, 'Chỉ nhận thư thưởng của hệ thống, không đụng tới thư của người chơi. Túi còn dưới %d ô trống thì dừng.' % MIN_FREE, 10, 128)
-lblLog = QtBind.createLabel(gui, 'Kết quả', 10, 156)
-lstLog = QtBind.createList(gui, 10, 180, 750, 215)
-lblVersion = QtBind.createLabel(gui, _wide('Phiên bản ' + version), 10, 405)
+btnTake = QtBind.createButton(gui, 'take_clicked', 'Nhận tất cả (trong thành)', 10, 8)
+btnStop = QtBind.createButton(gui, 'stop_clicked', 'Dừng', 200, 8)
+lblState = QtBind.createLabel(gui, _wide('Chưa đọc hộp thư'), 10, 38)
+chkAuto = QtBind.createCheckBox(gui, 'tick_changed', 'Tự nhận khi có thư thưởng mới (5 giây sau lần dịch chuyển về thành kế tiếp)', 10, 62)
+chkDelete = QtBind.createCheckBox(gui, 'tick_changed', 'Xóa thư sau khi nhận xong', 10, 86)
+lblLog = QtBind.createLabel(gui, 'Kết quả', 10, 112)
+lstLog = QtBind.createList(gui, 10, 134, 745, 218)
+lblVersion = QtBind.createLabel(gui, _wide('Phiên bản ' + version), 10, 356)
 
 
 def tick_changed(checked=False):
@@ -321,6 +398,8 @@ def _do(order):
             _say('Đang nhận, chờ chút.')
         elif not get_character_data():
             _say('Nhân vật chưa vào game.')
+        elif not _town():
+            _say('Chỉ nhận thư khi nhân vật đang ở trong thành: về thành rồi bấm lại.')
         else:
             with _lock:
                 _refused.clear()  # the player asks again
@@ -337,6 +416,8 @@ def _show(widget, text):
 
 def _state_text():
     waiting = len(_waiting())
+    if _run and _run['held']:
+        return 'Đang chờ lần dịch chuyển kế tiếp để đọc hộp thư'
     if _run:
         return 'Đang nhận: đã nhận %d, còn %d thư' % (_run['taken'], waiting)
     if waiting:
@@ -525,20 +606,21 @@ def _same_character():
             _claimed.clear()
             _flags.update(notice=False, auto_at=0.0)
         _flags.update(who=who, look=False)
+    _read_known()
 
 
 def joined_game():
     autosave.enter()
     with _lock:
         _refused.clear()
-        _flags['look'] = True
+        _flags.update(look=True, list=False)  # mails may have come while the character was away
     _same_character()
     teleported()
 
 
 def teleported():
     with _lock:
-        _flags['list'] = False  # the server gives the list again
+        _flags['moved_at'] = time.time()
         if _flags['notice']:
             _flags['auto_at'] = time.time() + AFTER_TELEPORT
 
@@ -566,7 +648,7 @@ def _loop():
         _do(order)
     if _run:
         _round(now)
-    elif _flags['auto_at'] and now >= _flags['auto_at']:
+    elif _flags['auto_at'] and now >= _flags['auto_at'] and _town():
         _flags.update(auto_at=0.0, notice=False)
         if QtBind.isChecked(gui, chkAuto) and _waiting():
             _start(False)
@@ -581,3 +663,4 @@ log('[%s] v%s' % (name, version))
 # ---- Silkbot: entry points for this plugin (phBot compatibility layer) ----
 import phBot as _silkbot
 _silkbot._silkbot_bridge(globals())
+# silkbot-seal: k2 5qu3J2bGSvGKR4xwzdO5tgCs9wESEPmwo0VGcxP6Hwpce5anfcERFjOO628NIPyYVM2N4oeEdDctMjzE6DhEag
